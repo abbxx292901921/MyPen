@@ -4,7 +4,7 @@
 
 - **All application building, feature implementation, UI generation, and code-generation work must be done exclusively in Google AI Studio Build.** Do not implement those changes directly with OpenCode or another coding agent unless the user explicitly authorizes it in their own words.
 - **Prioritize continuing the same application/project in Google AI Studio.** Preserve its existing architecture, data model, assets, and conversation/build history. Do not create a separate or replacement application unless the user explicitly requests one.
-- Use the **`browse`** browser-driving tools for Google AI Studio work, not the in-app `browser` tools.
+- **Prioritize the Brave browser through the `browse` browser-driving tools for all web automation, including Google AI Studio and GitHub.** Do not use the in-app `browser` tools unless the user explicitly authorizes them.
 - File inspection, test execution, diagnostics, and JS/DOM-based verification are allowed. Direct source edits are not application building when they are limited to a user-explicit instruction or correction.
 - If AI Studio requires login, account selection, CAPTCHA, or another user-only step, stop and ask the user to complete it in the visible browser.
 
