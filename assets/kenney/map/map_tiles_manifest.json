@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "title": "Kenney Map Pack · named regional atlas tiles",
+  "tileSize": 64,
+  "directory": "./PNG/",
+  "license": "./License.txt",
+  "gridOrder": ["nw", "n", "ne", "w", "center", "e", "sw", "s", "se"],
+  "biomes": {
+    "grass": {
+      "threeByThree": ["mapTile_001.png", "mapTile_002.png", "mapTile_003.png", "mapTile_004.png", "mapTile_005.png", "mapTile_006.png", "mapTile_007.png", "mapTile_008.png", "mapTile_009.png"],
+      "twoByTwo": ["mapTile_011.png", "mapTile_012.png", "mapTile_013.png", "mapTile_014.png"],
+      "full": "mapTile_010.png"
+    },
+    "sand": {
+      "threeByThree": ["mapTile_021.png", "mapTile_022.png", "mapTile_023.png", "mapTile_024.png", "mapTile_025.png", "mapTile_026.png", "mapTile_027.png", "mapTile_028.png", "mapTile_029.png"],
+      "twoByTwo": ["mapTile_031.png", "mapTile_032.png", "mapTile_033.png", "mapTile_034.png"],
+      "full": "mapTile_030.png"
+    },
+    "stone": {
+      "threeByThree": ["mapTile_041.png", "mapTile_042.png", "mapTile_043.png", "mapTile_044.png", "mapTile_045.png", "mapTile_046.png", "mapTile_047.png", "mapTile_048.png", "mapTile_049.png"],
+      "twoByTwo": ["mapTile_051.png", "mapTile_052.png", "mapTile_053.png", "mapTile_054.png"],
+      "full": "mapTile_050.png"
+    },
+    "snow": {
+      "threeByThree": ["mapTile_061.png", "mapTile_062.png", "mapTile_063.png", "mapTile_064.png", "mapTile_065.png", "mapTile_066.png", "mapTile_067.png", "mapTile_068.png", "mapTile_069.png"],
+      "twoByTwo": ["mapTile_071.png", "mapTile_072.png", "mapTile_073.png", "mapTile_074.png"],
+      "full": "mapTile_070.png"
+    },
+    "dirt": {
+      "threeByThree": ["mapTile_081.png", "mapTile_082.png", "mapTile_083.png", "mapTile_084.png", "mapTile_085.png", "mapTile_086.png", "mapTile_087.png", "mapTile_088.png", "mapTile_089.png"],
+      "twoByTwo": ["mapTile_091.png", "mapTile_092.png", "mapTile_093.png", "mapTile_094.png"],
+      "full": "mapTile_090.png"
+    },
+    "autumn": {
+      "threeByThree": ["mapTile_101.png", "mapTile_102.png", "mapTile_103.png", "mapTile_104.png", "mapTile_105.png", "mapTile_106.png", "mapTile_107.png", "mapTile_108.png", "mapTile_109.png"],
+      "twoByTwo": ["mapTile_111.png", "mapTile_112.png", "mapTile_113.png", "mapTile_114.png"],
+      "full": "mapTile_110.png"
+    }
+  },
+  "sea": "mapTile_188.png",
+  "connectors": {
+    "yellowPath": ["mapTile_121.png", "mapTile_122.png", "mapTile_123.png", "mapTile_124.png", "mapTile_125.png", "mapTile_126.png", "mapTile_127.png", "mapTile_128.png", "mapTile_129.png", "mapTile_130.png"]
+  },
+  "landmarks": {
+    "castle": "mapTile_138.png",
+    "igloo": "mapTile_146.png",
+    "trees": ["mapTile_131.png", "mapTile_132.png", "mapTile_133.png", "mapTile_134.png", "mapTile_135.png", "mapTile_136.png"],
+    "crystals": ["mapTile_137.png", "mapTile_171.png", "mapTile_187.png"],
+    "mushrooms": ["mapTile_148.png", "mapTile_149.png", "mapTile_150.png"]
+  }
+}

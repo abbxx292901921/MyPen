@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "title": "Kenney Roguelike RPG · walkable terrain and LEGO stamps",
+  "sheet": "./Spritesheet/roguelikeSheet_transparent.png",
+  "tileSize": 16,
+  "spacing": 1,
+  "license": "./License.txt",
+  "gridOrder": ["nw", "n", "ne", "w", "center", "e", "sw", "s", "se"],
+  "terrain": {
+    "grass": { "threeByThreeOrigin": { "col": 2, "row": 0 }, "twoByTwoOrigin": { "col": 0, "row": 1 }, "full": { "col": 5, "row": 1 } },
+    "dirt": { "threeByThreeOrigin": { "col": 9, "row": 0 }, "twoByTwoOrigin": { "col": 7, "row": 1 }, "full": { "col": 12, "row": 1 } },
+    "water": { "threeByThreeOrigin": { "col": 2, "row": 0 }, "twoByTwoOrigin": { "col": 0, "row": 1 }, "full": { "col": 3, "row": 1 } },
+    "cobble": { "threeByThreeOrigin": { "col": 16, "row": 0 }, "twoByTwoOrigin": { "col": 14, "row": 1 }, "full": { "col": 19, "row": 1 } },
+    "wood_floor": { "threeByThreeOrigin": { "col": 23, "row": 0 }, "twoByTwoOrigin": { "col": 21, "row": 1 }, "full": { "col": 26, "row": 1 } }
+  },
+  "buildings": {
+    "oak": { "wall": { "col": 16, "row": 10 }, "roof": { "col": 20, "row": 21 }, "door": { "col": 15, "row": 10 }, "window": { "col": 16, "row": 10 } },
+    "stone": { "wall": { "col": 21, "row": 21 }, "roof": { "col": 22, "row": 21 }, "door": { "col": 23, "row": 21 }, "window": { "col": 24, "row": 21 } }
+  },
+  "props": {
+    "bar_counter": { "col": 29, "row": 0 },
+    "table": { "col": 25, "row": 0 },
+    "stool": { "col": 28, "row": 0 },
+    "mug": { "col": 32, "row": 0 },
+    "barrel": { "col": 30, "row": 0 },
+    "bed": { "col": 44, "row": 2 },
+    "fireplace": { "col": 51, "row": 11 },
+    "rug": { "col": 11, "row": 17 },
+    "tree": { "col": 10, "row": 7 },
+    "lamp": { "col": 33, "row": 2 }
+  },
+  "ruins": {
+    "ash": { "col": 12, "row": 1 },
+    "brokenWall": { "col": 21, "row": 21 },
+    "rubble": { "col": 29, "row": 5 }
+  }
+}

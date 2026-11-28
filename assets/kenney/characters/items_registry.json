@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "sheet": "./Spritesheet/roguelikeChar_transparent.png",
+  "tileSize": 16,
+  "spacing": 1,
+  "layers": ["baseBody", "pants", "armor", "head", "weapon", "shield"],
+  "baseBodies": [
+    { "id": "human_light", "name": "Light skin", "tags": ["humanoid"], "stats": {}, "sprite": { "col": 0, "row": 0 } },
+    { "id": "human_light_alt", "name": "Light skin · alternate", "tags": ["humanoid"], "stats": {}, "sprite": { "col": 1, "row": 0 } },
+    { "id": "human_brown", "name": "Brown skin", "tags": ["humanoid"], "stats": {}, "sprite": { "col": 0, "row": 2 } },
+    { "id": "human_brown_alt", "name": "Brown skin · alternate", "tags": ["humanoid"], "stats": {}, "sprite": { "col": 1, "row": 2 } },
+    { "id": "goblin_green", "name": "Green goblin", "tags": ["goblinoid"], "stats": { "speed": 1 }, "sprite": { "col": 0, "row": 3 } },
+    { "id": "goblin_green_alt", "name": "Green goblin · alternate", "tags": ["goblinoid"], "stats": { "speed": 1 }, "sprite": { "col": 1, "row": 3 } }
+  ],
+  "items": [
+    { "id": "pants_charcoal", "name": "Charcoal trousers", "layer": "pants", "tags": ["cloth", "dark"], "stats": {}, "sprite": { "col": 3, "row": 0 } },
+    { "id": "pants_brown", "name": "Brown trousers", "layer": "pants", "tags": ["cloth", "leather"], "stats": {}, "sprite": { "col": 3, "row": 1 } },
+    { "id": "pants_gray", "name": "Gray trousers", "layer": "pants", "tags": ["cloth"], "stats": {}, "sprite": { "col": 3, "row": 2 } },
+    { "id": "pants_ivory", "name": "Ivory trousers", "layer": "pants", "tags": ["cloth"], "stats": {}, "sprite": { "col": 3, "row": 3 } },
+    { "id": "pants_teal", "name": "Teal trousers", "layer": "pants", "tags": ["cloth"], "stats": {}, "sprite": { "col": 3, "row": 4 } },
+    { "id": "pants_rust", "name": "Rust trousers", "layer": "pants", "tags": ["cloth"], "stats": {}, "sprite": { "col": 4, "row": 5 } },
+    { "id": "pants_blue", "name": "Blue trousers", "layer": "pants", "tags": ["cloth"], "stats": {}, "sprite": { "col": 3, "row": 6 } },
+    { "id": "pants_purple", "name": "Purple trousers", "layer": "pants", "tags": ["cloth", "arcane"], "stats": { "magic": 1 }, "sprite": { "col": 3, "row": 7 } },
+    { "id": "pants_green", "name": "Green trousers", "layer": "pants", "tags": ["cloth"], "stats": {}, "sprite": { "col": 3, "row": 8 } },
+    { "id": "pants_traveler", "name": "Traveler wraps", "layer": "pants", "tags": ["leather", "light"], "stats": { "speed": 1 }, "sprite": { "col": 3, "row": 9 } },
+
+    { "id": "tunic_rust", "name": "Rust tunic", "layer": "armor", "tags": ["cloth", "light"], "stats": { "defense": 1 }, "sprite": { "col": 6, "row": 0 } },
+    { "id": "vest_rust", "name": "Rust vest", "layer": "armor", "tags": ["cloth", "light"], "stats": { "speed": 1 }, "sprite": { "col": 7, "row": 0 } },
+    { "id": "shirt_rust", "name": "Rust shirt", "layer": "armor", "tags": ["cloth", "light"], "stats": {}, "sprite": { "col": 8, "row": 0 } },
+    { "id": "robe_rust", "name": "Rust robe", "layer": "armor", "tags": ["cloth", "robe"], "stats": { "magic": 1 }, "sprite": { "col": 9, "row": 0 } },
+    { "id": "tunic_teal", "name": "Teal tunic", "layer": "armor", "tags": ["cloth", "light"], "stats": { "defense": 1 }, "sprite": { "col": 10, "row": 0 } },
+    { "id": "robe_teal", "name": "Teal robe", "layer": "armor", "tags": ["cloth", "robe"], "stats": { "magic": 1 }, "sprite": { "col": 13, "row": 0 } },
+    { "id": "tunic_purple", "name": "Purple tunic", "layer": "armor", "tags": ["cloth", "arcane"], "stats": { "magic": 1 }, "sprite": { "col": 14, "row": 0 } },
+    { "id": "robe_lavender", "name": "Lavender robe", "layer": "armor", "tags": ["cloth", "robe", "arcane"], "stats": { "magic": 2 }, "sprite": { "col": 17, "row": 0 } },
+    { "id": "armor_leather", "name": "Leather armor", "layer": "armor", "tags": ["leather", "medium"], "stats": { "defense": 2 }, "sprite": { "col": 6, "row": 4 } },
+    { "id": "armor_chain", "name": "Chain armor", "layer": "armor", "tags": ["chain", "heavy"], "stats": { "defense": 3, "speed": -1 }, "sprite": { "col": 10, "row": 4 } },
+    { "id": "armor_plate", "name": "Plate armor", "layer": "armor", "tags": ["plate", "heavy"], "stats": { "defense": 5, "speed": -2 }, "sprite": { "col": 12, "row": 4 } },
+    { "id": "robe_violet", "name": "Violet robe", "layer": "armor", "tags": ["cloth", "robe", "arcane"], "stats": { "magic": 2 }, "sprite": { "col": 14, "row": 4 } },
+    { "id": "tunic_green", "name": "Green tunic", "layer": "armor", "tags": ["cloth", "light"], "stats": { "defense": 1 }, "sprite": { "col": 6, "row": 5 } },
+    { "id": "armor_green_leather", "name": "Green leather armor", "layer": "armor", "tags": ["leather", "medium"], "stats": { "defense": 2, "speed": 1 }, "sprite": { "col": 6, "row": 9 } },
+    { "id": "armor_dark_leather", "name": "Dark leather armor", "layer": "armor", "tags": ["leather", "medium", "dark"], "stats": { "defense": 2, "speed": 1 }, "sprite": { "col": 14, "row": 5 } },
+    { "id": "tunic_orange", "name": "Orange tunic", "layer": "armor", "tags": ["cloth", "light"], "stats": { "defense": 1 }, "sprite": { "col": 6, "row": 8 } },
+    { "id": "armor_black_plate", "name": "Black plate armor", "layer": "armor", "tags": ["plate", "heavy", "dark"], "stats": { "defense": 5, "speed": -2 }, "sprite": { "col": 14, "row": 9 } },
+    { "id": "robe_ivory", "name": "Ivory robe", "layer": "armor", "tags": ["cloth", "robe"], "stats": { "magic": 1, "defense": 1 }, "sprite": { "col": 12, "row": 9 } },
+
+    { "id": "hair_brown_short", "name": "Short brown hair", "layer": "head", "tags": ["hair"], "stats": {}, "sprite": { "col": 19, "row": 0 } },
+    { "id": "hair_brown_long", "name": "Long brown hair", "layer": "head", "tags": ["hair"], "stats": {}, "sprite": { "col": 20, "row": 0 } },
+    { "id": "hair_brown_ponytail", "name": "Brown ponytail", "layer": "head", "tags": ["hair"], "stats": {}, "sprite": { "col": 21, "row": 0 } },
+    { "id": "cap_brown", "name": "Brown cap", "layer": "head", "tags": ["hat", "cloth"], "stats": {}, "sprite": { "col": 28, "row": 8 } },
+    { "id": "hair_blonde_short", "name": "Short blonde hair", "layer": "head", "tags": ["hair"], "stats": {}, "sprite": { "col": 19, "row": 4 } },
+    { "id": "hair_blonde_long", "name": "Long blonde hair", "layer": "head", "tags": ["hair"], "stats": {}, "sprite": { "col": 20, "row": 4 } },
+    { "id": "hair_black_short", "name": "Short black hair", "layer": "head", "tags": ["hair", "dark"], "stats": {}, "sprite": { "col": 23, "row": 4 } },
+    { "id": "hair_black_long", "name": "Long black hair", "layer": "head", "tags": ["hair", "dark"], "stats": {}, "sprite": { "col": 24, "row": 4 } },
+    { "id": "helmet_iron", "name": "Iron helmet", "layer": "head", "tags": ["helmet", "plate", "heavy"], "stats": { "defense": 2 }, "sprite": { "col": 28, "row": 6 } },
+    { "id": "helmet_dark", "name": "Dark helmet", "layer": "head", "tags": ["helmet", "plate", "heavy", "dark"], "stats": { "defense": 2 }, "sprite": { "col": 29, "row": 6 } },
+    { "id": "wizard_hat_blue", "name": "Blue wizard hat", "layer": "head", "tags": ["hat", "arcane"], "stats": { "magic": 2 }, "sprite": { "col": 29, "row": 8 } },
+    { "id": "wizard_hat_purple", "name": "Purple wizard hat", "layer": "head", "tags": ["hat", "arcane"], "stats": { "magic": 2 }, "sprite": { "col": 30, "row": 8 } },
+    { "id": "hood_green", "name": "Green hood", "layer": "head", "tags": ["hood", "cloth"], "stats": { "speed": 1 }, "sprite": { "col": 31, "row": 7 } },
+    { "id": "hood_gray", "name": "Gray hood", "layer": "head", "tags": ["hood", "cloth", "dark"], "stats": { "defense": 1 }, "sprite": { "col": 29, "row": 7 } },
+
+    { "id": "sword_wood", "name": "Wooden sword", "layer": "weapon", "tags": ["sword", "wood", "light"], "stats": { "attack": 1 }, "sprite": { "col": 42, "row": 6 } },
+    { "id": "sword_bronze", "name": "Bronze sword", "layer": "weapon", "tags": ["sword", "medium"], "stats": { "attack": 2 }, "sprite": { "col": 43, "row": 6 } },
+    { "id": "sword_iron", "name": "Iron sword", "layer": "weapon", "tags": ["sword", "medium"], "stats": { "attack": 3 }, "sprite": { "col": 44, "row": 6 } },
+    { "id": "sword_gold", "name": "Gilded sword", "layer": "weapon", "tags": ["sword", "medium"], "stats": { "attack": 3, "magic": 1 }, "sprite": { "col": 45, "row": 6 } },
+    { "id": "sword_arcane", "name": "Arcane sword", "layer": "weapon", "tags": ["sword", "arcane"], "stats": { "attack": 3, "magic": 2 }, "sprite": { "col": 46, "row": 6 } },
+    { "id": "axe_iron", "name": "Iron axe", "layer": "weapon", "tags": ["axe", "medium"], "stats": { "attack": 3 }, "sprite": { "col": 47, "row": 1 } },
+    { "id": "battle_axe", "name": "Battle axe", "layer": "weapon", "tags": ["axe", "heavy"], "stats": { "attack": 5, "speed": -1 }, "sprite": { "col": 50, "row": 1 } },
+    { "id": "bow_wood", "name": "Wooden bow", "layer": "weapon", "tags": ["bow", "wood", "light"], "stats": { "attack": 2, "speed": 1 }, "sprite": { "col": 52, "row": 0 } },
+    { "id": "dagger_iron", "name": "Iron dagger", "layer": "weapon", "tags": ["dagger", "light"], "stats": { "attack": 2, "speed": 1 }, "sprite": { "col": 44, "row": 6 } },
+    { "id": "staff_green", "name": "Greenwood staff", "layer": "weapon", "tags": ["staff", "wood", "arcane"], "stats": { "attack": 1, "magic": 2 }, "sprite": { "col": 42, "row": 3 } },
+    { "id": "staff_arcane", "name": "Arcane staff", "layer": "weapon", "tags": ["staff", "arcane"], "stats": { "attack": 1, "magic": 4 }, "sprite": { "col": 42, "row": 2 } },
+    { "id": "staff_ice", "name": "Ice staff", "layer": "weapon", "tags": ["staff", "arcane"], "stats": { "attack": 1, "magic": 3 }, "sprite": { "col": 46, "row": 1 } },
+    { "id": "hammer_iron", "name": "Iron warhammer", "layer": "weapon", "tags": ["hammer", "heavy"], "stats": { "attack": 5, "speed": -1 }, "sprite": { "col": 50, "row": 5 } },
+    { "id": "mace_steel", "name": "Steel mace", "layer": "weapon", "tags": ["mace", "medium"], "stats": { "attack": 3 }, "sprite": { "col": 47, "row": 4 } },
+    { "id": "spear_wood", "name": "Wooden spear", "layer": "weapon", "tags": ["spear", "wood", "light"], "stats": { "attack": 2 }, "sprite": { "col": 49, "row": 0 } },
+
+    { "id": "shield_round_wood", "name": "Round wooden shield", "layer": "shield", "tags": ["shield", "wood", "light"], "stats": { "defense": 1 }, "sprite": { "col": 33, "row": 1 } },
+    { "id": "shield_kite_wood", "name": "Wooden kite shield", "layer": "shield", "tags": ["shield", "wood", "medium"], "stats": { "defense": 2 }, "sprite": { "col": 34, "row": 2 } },
+    { "id": "shield_round_bronze", "name": "Round bronze shield", "layer": "shield", "tags": ["shield", "medium"], "stats": { "defense": 2 }, "sprite": { "col": 33, "row": 3 } },
+    { "id": "shield_kite_bronze", "name": "Bronze kite shield", "layer": "shield", "tags": ["shield", "medium"], "stats": { "defense": 3, "speed": -1 }, "sprite": { "col": 34, "row": 3 } },
+    { "id": "shield_round_steel", "name": "Round steel shield", "layer": "shield", "tags": ["shield", "medium"], "stats": { "defense": 3 }, "sprite": { "col": 37, "row": 2 } },
+    { "id": "shield_kite_steel", "name": "Steel kite shield", "layer": "shield", "tags": ["shield", "heavy"], "stats": { "defense": 4, "speed": -1 }, "sprite": { "col": 38, "row": 2 } },
+    { "id": "shield_round_red", "name": "Round red shield", "layer": "shield", "tags": ["shield", "medium"], "stats": { "defense": 3 }, "sprite": { "col": 37, "row": 4 } },
+    { "id": "shield_kite_red", "name": "Red kite shield", "layer": "shield", "tags": ["shield", "heavy"], "stats": { "defense": 4, "speed": -1 }, "sprite": { "col": 38, "row": 5 } },
+    { "id": "shield_round_teal", "name": "Round teal shield", "layer": "shield", "tags": ["shield", "arcane"], "stats": { "defense": 2, "magic": 1 }, "sprite": { "col": 37, "row": 6 } },
+    { "id": "shield_kite_teal", "name": "Teal kite shield", "layer": "shield", "tags": ["shield", "arcane"], "stats": { "defense": 3, "magic": 1 }, "sprite": { "col": 38, "row": 8 } }
+  ],
+  "roles": {
+    "knight": {
+      "label": "Knight",
+      "baseBodies": { "human_light": 3, "human_light_alt": 3, "human_brown": 3, "human_brown_alt": 3 },
+      "tagWeights": {
+        "armor": { "plate": 8, "chain": 6, "heavy": 3, "robe": 0.2 },
+        "head": { "helmet": 9, "hair": 1, "hood": 0.3 },
+        "weapon": { "sword": 6, "axe": 3, "mace": 4, "staff": 0.2 },
+        "shield": { "shield": 7, "heavy": 2 }
+      },
+      "emptyWeight": { "weapon": 0.2, "shield": 0.5, "head": 0.2 }
+    },
+    "rogue": {
+      "label": "Rogue",
+      "tagWeights": {
+        "armor": { "leather": 7, "dark": 3, "heavy": 0.2, "robe": 0.3 },
+        "head": { "hood": 8, "hair": 2, "helmet": 0.2 },
+        "weapon": { "dagger": 8, "bow": 5, "sword": 2, "heavy": 0.2 },
+        "shield": { "heavy": 0.2, "light": 1 }
+      },
+      "emptyWeight": { "weapon": 0.5, "shield": 6, "head": 0.5 }
+    },
+    "tavern_brawler": {
+      "label": "Tavern brawler",
+      "tagWeights": {
+        "armor": { "leather": 4, "cloth": 3, "plate": 0.3 },
+        "head": { "hair": 3, "hat": 2, "helmet": 0.3 },
+        "weapon": { "hammer": 4, "mace": 4, "axe": 3, "wood": 3, "arcane": 0.3 },
+        "shield": { "wood": 3 }
+      },
+      "emptyWeight": { "weapon": 6, "shield": 8, "head": 1 }
+    },
+    "wizard": {
+      "label": "Wizard",
+      "tagWeights": {
+        "armor": { "robe": 10, "arcane": 5, "heavy": 0.1 },
+        "head": { "arcane": 8, "hat": 5, "helmet": 0.1, "hair": 1 },
+        "weapon": { "staff": 10, "arcane": 4, "heavy": 0.1 },
+        "shield": { "arcane": 2, "heavy": 0.1 }
+      },
+      "emptyWeight": { "weapon": 0.3, "shield": 10, "head": 0.3 }
+    },
+    "goblin": {
+      "label": "Goblin",
+      "baseBodies": { "goblin_green": 40, "goblin_green_alt": 40 },
+      "tagWeights": {
+        "armor": { "leather": 5, "cloth": 3, "plate": 0.5 },
+        "head": { "hood": 4, "helmet": 2, "hair": 2 },
+        "weapon": { "dagger": 5, "bow": 4, "wood": 3, "arcane": 0.5 },
+        "shield": { "wood": 4, "light": 3 }
+      },
+      "emptyWeight": { "weapon": 1, "shield": 4, "head": 1 }
+    },
+    "villager": {
+      "label": "Villager",
+      "tagWeights": {
+        "armor": { "cloth": 6, "leather": 2, "plate": 0.2, "arcane": 0.5 },
+        "head": { "hair": 5, "hat": 2, "helmet": 0.2 },
+        "weapon": { "wood": 3, "staff": 1, "heavy": 0.2 },
+        "shield": { "wood": 2, "heavy": 0.2 }
+      },
+      "emptyWeight": { "weapon": 6, "shield": 10, "head": 0.5 }
+    }
+  }
+}

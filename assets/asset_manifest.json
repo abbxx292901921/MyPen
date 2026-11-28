@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "sheets": {
+    "kenney-rpg": {
+      "path": "./assets/kenney/rpg/Spritesheet/roguelikeSheet_transparent.png",
+      "width": 968,
+      "height": 526,
+      "tileSize": 16,
+      "spacing": 1,
+      "pitch": 17,
+      "columns": 57,
+      "rows": 31,
+      "verification": "PNG dimensions and transparent gutters verified"
+    },
+    "kenney-characters": {
+      "path": "./assets/kenney/characters/Spritesheet/roguelikeChar_transparent.png",
+      "width": 918,
+      "height": 203,
+      "tileSize": 16,
+      "spacing": 1,
+      "pitch": 17,
+      "columns": 54,
+      "rows": 12,
+      "verification": "PNG dimensions and transparent gutters verified"
+    },
+    "kenney-map-atlas": {
+      "path": "./assets/kenney/map/Spritesheet/mapPack_spritesheet.png",
+      "width": 896,
+      "height": 896,
+      "tileSize": 64,
+      "spacing": 0,
+      "pitch": 64,
+      "columns": 14,
+      "rows": 14,
+      "verification": "PNG dimensions and contiguous 64 px grid verified"
+    },
+    "kenney-map-grid": {
+      "path": "./assets/kenney/map/Tilesheet/mapPack_tilesheet.png",
+      "width": 1088,
+      "height": 768,
+      "tileSize": 64,
+      "spacing": 0,
+      "pitch": 64,
+      "columns": 17,
+      "rows": 12,
+      "verification": "PNG dimensions and contiguous 64 px grid verified"
+    }
+  }
+}
