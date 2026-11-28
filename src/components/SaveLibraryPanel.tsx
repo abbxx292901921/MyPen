@@ -44,7 +44,7 @@ export const SaveLibraryPanel: React.FC<SaveLibraryPanelProps> = ({
   const startRename = (save: SaveProgress) => {
     setSlotError(null);
     setEditingSaveId(save.id);
-    setDraftName(save.name || save.protagonist?.name || "Unknown traveler");
+    setDraftName(save.name || save.protagonist.name);
   };
 
   const commitRename = async (saveId: string) => {
@@ -216,7 +216,7 @@ export const SaveLibraryPanel: React.FC<SaveLibraryPanelProps> = ({
                           >
                             <div className="flex items-center gap-1.5">
                               <span className="text-xs font-medium text-[var(--ink)] truncate">
-                                {s.name || s.protagonist?.name || "Unknown traveler"}
+                                {s.name || s.protagonist.name}
                               </span>
                               {isActive && (
                                 <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--brass)] shrink-0">
@@ -225,7 +225,7 @@ export const SaveLibraryPanel: React.FC<SaveLibraryPanelProps> = ({
                               )}
                             </div>
                             <div className="text-[11px] text-[var(--ink-dim)] truncate mt-0.5">
-                              {s.protagonist?.name || "Unknown traveler"} · {s.location || "Unknown location"} · Day {s.clock?.day || 1} · Turn{" "}
+                              {s.protagonist.name} · {s.location} · Day {s.clock.day} · Turn{" "}
                               {s.turn}
                             </div>
                           </button>
@@ -235,7 +235,7 @@ export const SaveLibraryPanel: React.FC<SaveLibraryPanelProps> = ({
                               type="button"
                               disabled={busyId === s.id}
                               onClick={() => startRename(s)}
-                              aria-label={`Rename save ${s.name || s.protagonist?.name || "Unknown traveler"}`}
+                              aria-label={`Rename save ${s.name || s.protagonist.name}`}
                               title="Rename slot"
                               className="p-1.5 rounded text-[var(--ink-faint)] hover:text-[var(--ink)]"
                             >
@@ -259,7 +259,7 @@ export const SaveLibraryPanel: React.FC<SaveLibraryPanelProps> = ({
                                   setBusyId(null);
                                 }
                               }}
-                              aria-label={`Duplicate save ${s.name || s.protagonist?.name || "Unknown traveler"}`}
+                              aria-label={`Duplicate save ${s.name || s.protagonist.name}`}
                               title="Duplicate slot"
                               className="p-1.5 rounded text-[var(--ink-faint)] hover:text-[var(--brass)]"
                             >
@@ -285,8 +285,8 @@ export const SaveLibraryPanel: React.FC<SaveLibraryPanelProps> = ({
                               }}
                               aria-label={
                                 deleteCheck.allowed
-                                  ? `Delete save ${s.name || s.protagonist?.name || "Unknown traveler"}`
-                                  : `Cannot delete active save ${s.name || s.protagonist?.name || "Unknown traveler"}`
+                                  ? `Delete save ${s.name || s.protagonist.name}`
+                                  : `Cannot delete active save ${s.name || s.protagonist.name}`
                               }
                               title={
                                 deleteCheck.allowed

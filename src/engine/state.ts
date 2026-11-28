@@ -1,12 +1,6 @@
 import { ATTR_LABELS, ATTRS, SLOT_LABELS, SLOTS } from "./config";
 import { createHollowHourWorld } from "./demoWorld";
 import {
-  DEFAULT_PAPER_DOLL,
-  EQUIPMENT_LAYERS,
-  normalizeSelection,
-  sanitizePaperDoll,
-} from "./paperDoll";
-import {
   clampInt,
   cleanText,
   normalizeCheckResult,
@@ -24,10 +18,7 @@ import type {
   SaveProgress,
   TilePatch,
   WorldDefinition,
-  AtlasRevealRecord,
-  WorldEvent,
 } from "./types";
-import type { PaperDollRegistry } from "./paperDoll";
 
 export function clone<T>(value: T): T {
   return typeof structuredClone === "function"
@@ -99,7 +90,6 @@ export function createInitialProgress(
       level: 1,
       xp: 0,
       portraitAssetId: null,
-      paperDoll: sanitizePaperDoll(DEFAULT_PAPER_DOLL),
     },
     location: startPlan?.name || world.place,
     currentNodeId: world.startingLocationId,
@@ -155,9 +145,6 @@ export function createInitialProgress(
       ? "Ren came in out of the rain with a sealed letter that has been warm for five hours. Mara Voss has not looked up."
       : world.premise,
     pendingCheck: null,
-    atlasReveals: {},
-    revealJournal: [],
-    worldEvents: [],
     createdAt: now,
     updatedAt: now,
   };
@@ -166,7 +153,6 @@ export function createInitialProgress(
 export function hydrateProgress(
   raw: unknown,
   fallbackWorld?: WorldDefinition,
-  registry?: PaperDollRegistry,
 ): SaveProgress {
   const base = createInitialProgress(fallbackWorld || createHollowHourWorld());
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return base;
@@ -203,7 +189,6 @@ export function hydrateProgress(
         typeof p.portraitAssetId === "string" && p.portraitAssetId
           ? cleanText(p.portraitAssetId, 80)
           : null,
-      paperDoll: sanitizePaperDoll(p.paperDoll ?? base.protagonist.paperDoll, registry),
     };
   }
 
@@ -511,64 +496,10 @@ export function hydrateProgress(
     }
   }
 
-  if (r.atlasReveals && typeof r.atlasReveals === "object" && !Array.isArray(r.atlasReveals)) {
-    const reveals: Record<string, AtlasRevealRecord> = {};
-    for (const [id, value] of Object.entries(r.atlasReveals).slice(0, 100)) {
-      const record = cleanRevealRecord(value);
-      if (record) reveals[cleanText(id, 80)] = record;
-    }
-    s.atlasReveals = reveals;
-  }
-  if (Array.isArray(r.revealJournal)) {
-    s.revealJournal = r.revealJournal.slice(-100).map(cleanRevealRecord).filter((record): record is AtlasRevealRecord => Boolean(record));
-  }
-  if (Array.isArray(r.worldEvents)) {
-    s.worldEvents = r.worldEvents.slice(-100).map(cleanWorldEvent).filter((event): event is WorldEvent => Boolean(event));
-  }
-
   s.createdAt = clampInt(r.createdAt, 0, Number.MAX_SAFE_INTEGER, base.createdAt);
   s.updatedAt = clampInt(r.updatedAt, 0, Number.MAX_SAFE_INTEGER, base.updatedAt);
 
   return s;
-}
-
-function cleanRevealRecord(raw: unknown): AtlasRevealRecord | null {
-  if (!raw || typeof raw !== "object") return null;
-  const value = raw as Record<string, unknown>;
-  const level = (["rumored", "charted", "explored"] as const).includes(value.level as "rumored") ? value.level as AtlasRevealRecord["level"] : null;
-  const targetId = cleanText(value.targetId || value.id, 80);
-  if (!level || !targetId) return null;
-  const previousLevel = (["rumored", "charted", "explored"] as const).includes(value.previousLevel as "rumored") ? value.previousLevel as AtlasRevealRecord["previousLevel"] : null;
-  return {
-    id: cleanText(value.id, 100, `reveal-${targetId}`),
-    targetId,
-    level,
-    previousLevel,
-    changed: value.changed !== false,
-    radiusTiles: clampInt(value.radiusTiles, 0, 20, 0),
-    revealedRoads: Array.isArray(value.revealedRoads) ? value.revealedRoads.slice(0, 20).map((id) => cleanText(id, 120)).filter(Boolean) : [],
-    reason: cleanText(value.reason, 100, "discovery"),
-    journaledAt: cleanText(value.journaledAt, 80),
-    labelOverride: value.labelOverride ? cleanText(value.labelOverride, 80) : undefined,
-  };
-}
-
-function cleanWorldEvent(raw: unknown): WorldEvent | null {
-  if (!raw || typeof raw !== "object") return null;
-  const value = raw as Record<string, unknown>;
-  const id = cleanText(value.id, 100);
-  if (!id) return null;
-  return {
-    id,
-    type: value.type ? cleanText(value.type, 80) : undefined,
-    severity: value.severity === "major" ? "major" : "minor",
-    poiId: value.poiId ? cleanText(value.poiId, 80) : undefined,
-    status: value.status ? cleanText(value.status, 40) : undefined,
-    occurredAt: Number.isFinite(Number(value.occurredAt)) ? Number(value.occurredAt) : undefined,
-    at: value.at ? cleanText(value.at, 80) : undefined,
-    reason: value.reason ? cleanText(value.reason, 100) : undefined,
-    reveal: value.reveal ? cleanText(value.reveal, 100) : undefined,
-  };
 }
 
 export function skillFor(state: SaveProgress, name: string) {
@@ -751,11 +682,6 @@ function applyProtagonist(
     }
     if (Number.isFinite(Number(protagonist.level))) {
       state.protagonist.level = clampInt(protagonist.level, 1, 20, 1);
-    }
-    if (protagonist.paperDoll) {
-      // Only structural repair here; unknown IDs are dropped at render time by
-      // normalizeSelection against the real registry.
-      state.protagonist.paperDoll = sanitizePaperDoll(protagonist.paperDoll);
     }
   }
   if (Number.isFinite(Number(xp))) {
@@ -1143,6 +1069,7 @@ function applyMapDelta(
         summary: cleanText(rawNode.summary, 300),
         services: [],
         loreIds: [],
+        hydrated: (rawNode.visibility || "discovered") === "discovered",
       });
       if ((rawNode.visibility || "discovered") === "discovered") {
         if (!state.discoveredIds.includes(id)) state.discoveredIds.push(id);
@@ -1178,6 +1105,10 @@ function applyMapDelta(
   }
 
   if (!mutated) return null;
+  // Terrain lock guarantee: Aurora map deltas never rewrite continent terrain/roads/landmarks
+  if (world.continentGrid) {
+    nextWorld.continentGrid = world.continentGrid;
+  }
   return bumpWorldVersion(nextWorld);
 }
 
@@ -1242,9 +1173,6 @@ export function stateSummary(
     `TIME: ${clockLabel(state)}`,
     `WEATHER: ${state.weather}`,
     `PROTAGONIST: ${state.protagonist.name} (${state.protagonist.pronouns}), level ${state.protagonist.level}, ${state.health.current}/${state.health.max} HP. ${state.protagonist.description}`,
-    `PAPER DOLL: role=${state.protagonist.paperDoll.role}, baseBody=${state.protagonist.paperDoll.baseBody}, ${EQUIPMENT_LAYERS.map(
-      (layer) => `${layer}=${state.protagonist.paperDoll.items[layer] || "none"}`,
-    ).join(", ")}. Item IDs resolve through the character registry; never invent coordinates.`,
     `ATTRIBUTES: ${attrs}`,
     `SKILLS: ${skills}`,
     `EQUIPMENT: ${equipment}`,
@@ -1274,14 +1202,7 @@ export function stateSummary(
           `${l.title}: ${l.publicText}${l.directorSecret ? ` [Director secret: ${l.directorSecret}]` : ""}`,
       );
 
-    const worldGraph = world.atlasNodes.map((node) => {
-      const reveal = state.atlasReveals?.[node.id]?.level || (node.visibility === "rumored" ? "rumored" : node.visibility === "hidden" || node.visibility === "director-only" ? "hidden" : "charted");
-      const label = reveal === "rumored" ? "???" : node.labelOverride || node.name;
-      return `${node.id}=${label}[${reveal}; ${node.status || "intact"}; ${node.hydrated ? `hydrated@v${node.mapVersion || 0}` : "unhydrated"}]`;
-    });
     lines.push(
-      `WORLD PACE: ${world.worldPace || "standard"}, ${world.stepsPerHour || 6} steps/hour, max ${world.maxMajorEventsPerWeek ?? 2} major events/week`,
-      `WORLD GRAPH: ${worldGraph.join("; ") || "none"}`,
       `ADJACENT ROUTES: ${adjacentRoutes.length ? adjacentRoutes.join("; ") : "none"}`,
     );
     lines.push(

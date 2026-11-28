@@ -4,7 +4,7 @@
 // Activation deletes only old `mypen-`-prefixed caches, never unrelated caches on the origin.
 
 const CACHE_PREFIX = "mypen-";
-const CACHE_NAME = "mypen-v0.5.0";
+const CACHE_NAME = "mypen-v0.3.2";
 
 const SHELL_ASSETS = [
   "./",

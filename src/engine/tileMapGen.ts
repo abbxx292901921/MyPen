@@ -43,10 +43,6 @@ export const WALKABLE_TILES = new Set<TileKind>([
   "dock",
   "exit",
   "shrine",
-  "dirt",
-  "cobble",
-  "wood_floor",
-  "ash",
 ]);
 
 export function isTileWalkable(tile: TileKind): boolean {
@@ -289,10 +285,18 @@ function buildSettlementLayout(
   rng: () => number,
 ): void {
   // Border trees / water for harbor
+  const southExit = (plan.exits || []).find(
+    (ex) => ex.side === "south" || ex.y >= h - 3,
+  );
+  const dockCenter = southExit ? clamp(southExit.x, 2, w - 3) : 4;
+
   for (let y = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1) {
       if (plan.biome === "harbor" && y >= h - 3) {
-        tiles[y][x] = x >= 3 && x <= 5 ? "dock" : "water";
+        const onMainDock = x >= 3 && x <= 5;
+        const onSouthExitPier =
+          Boolean(southExit) && Math.abs(x - dockCenter) <= 1;
+        tiles[y][x] = onMainDock || onSouthExitPier ? "dock" : "water";
       } else if (y === 0 || x === 0 || x === w - 1 || y === h - 1) {
         tiles[y][x] = "tree";
       } else if (rng() < 0.08) {
@@ -404,23 +408,102 @@ function carvePath(
 ): void {
   const h = tiles.length;
   const w = tiles[0].length;
-  let x = clamp(sx, 0, w - 1);
-  let y = clamp(sy, 0, h - 1);
+  const startX = clamp(sx, 0, w - 1);
+  const startY = clamp(sy, 0, h - 1);
   const gx = clamp(tx, 0, w - 1);
   const gy = clamp(ty, 0, h - 1);
+
   const makeRoad = (cx: number, cy: number) => {
     const cur = tiles[cy][cx];
-    if (cur === "exit" || cur === "door" || cur === "shrine" || cur === "bridge" || cur === "dock") {
+    if (
+      cur === "exit" ||
+      cur === "door" ||
+      cur === "shrine" ||
+      cur === "bridge" ||
+      cur === "dock" ||
+      cur === "floor"
+    ) {
       return;
     }
     if (cur === "water") {
       tiles[cy][cx] = "bridge";
       return;
     }
-    if (cur === "floor") return;
     tiles[cy][cx] = "road";
   };
 
+  // Dijkstra/0-1 style shortest path that avoids buildings (roof/wall/counter/table)
+  // so roads route cleanly around structures rather than punching holes through roofs.
+  const total = w * h;
+  const dist = new Int32Array(total).fill(1_000_000);
+  const prev = new Int32Array(total).fill(-1);
+  const startIdx = startY * w + startX;
+  const goalIdx = gy * w + gx;
+  dist[startIdx] = 0;
+
+  const queue: number[] = [startIdx];
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  while (queue.length > 0) {
+    // Small grids (<=48x48), pop minimum-cost element
+    let bestPos = 0;
+    for (let i = 1; i < queue.length; i += 1) {
+      if (dist[queue[i]] < dist[queue[bestPos]]) bestPos = i;
+    }
+    const curIdx = queue.splice(bestPos, 1)[0];
+    if (curIdx === goalIdx) break;
+    const cx = curIdx % w;
+    const cy = Math.floor(curIdx / w);
+
+    for (const [dx, dy] of dirs) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      const nIdx = ny * w + nx;
+      const tile = tiles[ny][nx];
+      let stepCost = 1;
+      if (nx === gx && ny === gy) {
+        stepCost = 1;
+      } else if (tile === "roof" || tile === "wall" || tile === "counter" || tile === "table") {
+        stepCost = 500; // strongly avoid cutting through buildings or furniture
+      } else if (tile === "water") {
+        stepCost = 8; // prefer land/dock over water unless needed
+      } else if (tile === "tree" || tile === "bush" || tile === "lamp") {
+        stepCost = 3;
+      } else if (tile === "road" || tile === "dock" || tile === "bridge" || tile === "floor") {
+        stepCost = 1;
+      } else {
+        stepCost = 2;
+      }
+      const nextDist = dist[curIdx] + stepCost;
+      if (nextDist < dist[nIdx]) {
+        dist[nIdx] = nextDist;
+        prev[nIdx] = curIdx;
+        queue.push(nIdx);
+      }
+    }
+  }
+
+  if (prev[goalIdx] !== -1 || startIdx === goalIdx) {
+    let trace = goalIdx;
+    while (trace !== -1) {
+      const rx = trace % w;
+      const ry = Math.floor(trace / w);
+      makeRoad(rx, ry);
+      if (trace === startIdx) break;
+      trace = prev[trace];
+    }
+    return;
+  }
+
+  // Fallback L-path if unreachable
+  let x = startX;
+  let y = startY;
   while (x !== gx) {
     makeRoad(x, y);
     x += x < gx ? 1 : -1;

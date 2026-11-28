@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Compass,
+  Download,
   Eye,
   EyeOff,
   Footprints,
@@ -8,23 +9,41 @@ import {
   MapPin,
   Move,
   Navigation,
+  Paintbrush,
+  Rocket,
   Sparkles,
   Trees,
   Tent,
+  Upload,
   Zap,
 } from "lucide-react";
 import {
-  generatePocketMap,
+  buildWorldGraphFromCustomMap,
+  cloneContinentGrid,
+  CONTINENT_WIDTH,
+  CONTINENT_HEIGHT,
+  deriveContinentFromWorld,
+  serializeCustomMapExport,
+  validateCustomMapImport,
+} from "../engine/continentGen";
+import {
   generateTileMapFromPlan,
+  generatePocketMap,
 } from "../engine/tileMapGen";
-import { validateImageUploadFile } from "../engine/security";
+import { cleanText, slugify, validateImageUploadFile } from "../engine/security";
 import { bumpWorldVersion } from "../engine/state";
+import { GENERATOR_VERSION } from "../engine/config";
 import { getAsset, putAsset } from "../services/db";
 import { RegionalAtlasCanvas } from "./RegionalAtlasCanvas";
 import { TileMapCanvas } from "./TileMapCanvas";
 import type {
   AtlasNode,
+  AtlasNodeKind,
+  AtlasNodeVisibility,
+  ContinentGridData,
+  ContinentTerrain,
   JourneyState,
+  LandmarkStampKind,
   NpcToken,
   PoiInteraction,
   RouteDefinition,
@@ -35,6 +54,30 @@ import type {
   WorldDefinition,
 } from "../engine/types";
 
+type SandboxTool =
+  | { kind: "terrain"; terrain: ContinentTerrain }
+  | { kind: "road"; erase?: boolean }
+  | { kind: "landmark"; landmark: LandmarkStampKind | "erase" }
+  | { kind: "add-poi" };
+
+const SANDBOX_TERRAINS: readonly ContinentTerrain[] = [
+  "grass",
+  "sand",
+  "stone",
+  "snow",
+  "dirt",
+  "autumn",
+  "water",
+];
+
+const SANDBOX_LANDMARKS: readonly LandmarkStampKind[] = [
+  "castle",
+  "igloo",
+  "trees",
+  "crystals",
+  "mushrooms",
+];
+
 interface MapStudioProps {
   world: WorldDefinition;
   state: SaveProgress;
@@ -43,6 +86,13 @@ interface MapStudioProps {
   theme?: "ink" | "paper";
   onToggleDirectorOverlay: () => void;
   onUpdateWorld: (nextWorld: WorldDefinition) => Promise<void>;
+  onStartCampaignOnCustomMap?: (args: {
+    title: string;
+    place: string;
+    premise?: string;
+    grid: ContinentGridData;
+    pois: AtlasNode[];
+  }) => Promise<void>;
   onMovePlayer: (nx: number, ny: number) => void;
   onWarpToMap: (
     targetMapId: string,
@@ -72,6 +122,7 @@ export const MapStudio: React.FC<MapStudioProps> = ({
   theme = "ink",
   onToggleDirectorOverlay,
   onUpdateWorld,
+  onStartCampaignOnCustomMap,
   onMovePlayer,
   onWarpToMap,
   onStartJourney,
@@ -89,6 +140,12 @@ export const MapStudio: React.FC<MapStudioProps> = ({
   );
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [editPinsMode, setEditPinsMode] = useState(false);
+  const [sandboxMode, setSandboxMode] = useState(false);
+  const [sandboxTool, setSandboxTool] = useState<SandboxTool>({
+    kind: "terrain",
+    terrain: "grass",
+  });
+  const [sandboxStatus, setSandboxStatus] = useState<string | null>(null);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [dragPos, setDragPos] = useState<{
     nodeId: string;
@@ -98,6 +155,7 @@ export const MapStudio: React.FC<MapStudioProps> = ({
   const [bgImageUrl, setBgImageUrl] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const bgUploadRef = useRef<HTMLInputElement | null>(null);
+  const customMapImportRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (
@@ -186,6 +244,21 @@ export const MapStudio: React.FC<MapStudioProps> = ({
     [state.quests],
   );
 
+  const protagonistEquipmentNames = useMemo(() => {
+    const names: string[] = [];
+    for (const eqId of Object.values(state.equipment)) {
+      if (!eqId) continue;
+      const item = state.inventory.find((it) => it.id === eqId || it.name === eqId);
+      names.push(item ? item.name : eqId);
+    }
+    return names;
+  }, [state.equipment, state.inventory]);
+
+  const activeContinentGrid = useMemo(
+    () => world.continentGrid ?? deriveContinentFromWorld(world),
+    [world],
+  );
+
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!editPinsMode || !draggingNodeId || !svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
@@ -256,6 +329,262 @@ export const MapStudio: React.FC<MapStudioProps> = ({
     );
   };
 
+  const handleSandboxCellClick = (gx: number, gy: number, ax: number, ay: number) => {
+    if (gx < 0 || gx >= CONTINENT_WIDTH || gy < 0 || gy >= CONTINENT_HEIGHT) return;
+    const nextGrid = cloneContinentGrid(activeContinentGrid);
+    nextGrid.terrainLocked = true;
+
+    if (sandboxTool.kind === "terrain") {
+      nextGrid.terrain[gy][gx] = sandboxTool.terrain;
+      if (sandboxTool.terrain === "water") {
+        nextGrid.roads[gy][gx] = false;
+        nextGrid.landmarks = nextGrid.landmarks.filter((l) => l.x !== gx || l.y !== gy);
+      }
+      void onUpdateWorld(
+        bumpWorldVersion({
+          ...world,
+          mapMode: "custom",
+          continentGrid: nextGrid,
+        }),
+      );
+      return;
+    }
+
+    if (sandboxTool.kind === "road") {
+      nextGrid.roads[gy][gx] = !sandboxTool.erase;
+      if (!sandboxTool.erase && nextGrid.terrain[gy][gx] === "water") {
+        nextGrid.terrain[gy][gx] = "dirt";
+      }
+      void onUpdateWorld(
+        bumpWorldVersion({
+          ...world,
+          mapMode: "custom",
+          continentGrid: nextGrid,
+        }),
+      );
+      return;
+    }
+
+    if (sandboxTool.kind === "landmark") {
+      nextGrid.landmarks = nextGrid.landmarks.filter((l) => l.x !== gx || l.y !== gy);
+      if (sandboxTool.landmark !== "erase") {
+        if (nextGrid.terrain[gy][gx] === "water") {
+          nextGrid.terrain[gy][gx] = sandboxTool.landmark === "igloo" ? "snow" : "grass";
+        }
+        nextGrid.landmarks.push({
+          x: gx,
+          y: gy,
+          kind: sandboxTool.landmark,
+          variant: (gx + gy) % 6,
+        });
+      }
+      void onUpdateWorld(
+        bumpWorldVersion({
+          ...world,
+          mapMode: "custom",
+          continentGrid: nextGrid,
+        }),
+      );
+      return;
+    }
+
+    // add-poi
+    if (nextGrid.terrain[gy][gx] === "water") {
+      nextGrid.terrain[gy][gx] = "grass";
+    }
+    const idx = world.atlasNodes.length + 1;
+    const poiName = `New Outpost ${idx}`;
+    const poiId = slugify(`${poiName}-${Date.now().toString(36).slice(-3)}`);
+    const mapId = `${poiId}-ext`;
+    const newNode: AtlasNode = {
+      id: poiId,
+      name: poiName,
+      kind: "settlement",
+      parentId: null,
+      mapId,
+      x: ax,
+      y: ay,
+      visibility: "discovered",
+      summary: `A player-charted outpost placed at (${gx}, ${gy}).`,
+      services: ["Campfire", "Milepost"],
+      loreIds: [],
+      hydrated: false,
+    };
+
+    const anchorNode = selectedNode || world.atlasNodes[0];
+    const newPlan = {
+      id: mapId,
+      name: `${poiName} — Quarter`,
+      parentId: null,
+      atlasNodeId: poiId,
+      kind: "settlement" as const,
+      biome: "wooded-causeway" as const,
+      width: 20,
+      height: 16,
+      seed: ((world.seed + idx * 91) % 50000) + 17,
+      generatorVersion: GENERATOR_VERSION,
+      spawn: { x: 10, y: 8 },
+      pois: [
+        {
+          id: `${poiId}-marker`,
+          name: `${poiName} Milestone`,
+          kind: "examine" as const,
+          x: 12,
+          y: 8,
+          description: newNode.summary,
+        },
+      ],
+      npcs: [],
+      exits: anchorNode?.mapId
+        ? [
+            {
+              side: "west" as const,
+              x: 0,
+              y: 8,
+              targetMapId: anchorNode.mapId,
+              targetSpawnX: world.mapPlans[anchorNode.mapId]?.spawn.x ?? 8,
+              targetSpawnY: world.mapPlans[anchorNode.mapId]?.spawn.y ?? 8,
+              label: `Back to ${anchorNode.name}`,
+            },
+          ]
+        : [],
+    };
+
+    const nextRoutes = [...world.routes];
+    const nextPlans = { ...world.mapPlans, [mapId]: newPlan };
+    if (anchorNode) {
+      const routeId = slugify(`${anchorNode.id}-to-${poiId}`);
+      const routeMapId = `${routeId}-map`;
+      nextRoutes.push({
+        id: routeId,
+        name: `${anchorNode.name} — ${poiName} Track`,
+        fromId: anchorNode.id,
+        toId: poiId,
+        biome: "wooded-causeway",
+        length: 3,
+        seed: ((world.seed + idx * 131) % 50000) + 23,
+        danger: "low",
+        weatherExposure: "open country",
+        landmarks: [`${poiName} Milepost`],
+        mapPlanId: routeMapId,
+        eventTable: [],
+      });
+      nextPlans[routeMapId] = {
+        id: routeMapId,
+        name: `${anchorNode.name} — ${poiName} Track`,
+        parentId: null,
+        atlasNodeId: anchorNode.id,
+        kind: "route",
+        biome: "wooded-causeway",
+        width: 20,
+        height: 14,
+        seed: ((world.seed + idx * 149) % 50000) + 31,
+        generatorVersion: GENERATOR_VERSION,
+        spawn: { x: 3, y: 7 },
+        pois: [],
+        npcs: [],
+        exits: [
+          {
+            side: "west",
+            x: 0,
+            y: 7,
+            targetMapId: anchorNode.mapId || world.startingMapId,
+            targetSpawnX: 10,
+            targetSpawnY: 8,
+            label: `Return to ${anchorNode.name}`,
+          },
+          {
+            side: "east",
+            x: 19,
+            y: 7,
+            targetMapId: mapId,
+            targetSpawnX: 10,
+            targetSpawnY: 8,
+            label: `Enter ${poiName}`,
+          },
+        ],
+      };
+    }
+
+    setSelectedNodeId(poiId);
+    setSelectedRouteId(null);
+    setSandboxStatus(`Added "${poiName}" at (${gx}, ${gy}).`);
+    void onUpdateWorld(
+      bumpWorldVersion({
+        ...world,
+        mapMode: "custom",
+        continentGrid: nextGrid,
+        atlasNodes: [...world.atlasNodes, newNode],
+        routes: nextRoutes,
+        mapPlans: nextPlans,
+      }),
+    );
+  };
+
+  const handleExportCustomMap = () => {
+    const payload = serializeCustomMapExport({
+      title: world.title,
+      place: world.place,
+      grid: activeContinentGrid,
+      pois: world.atlasNodes,
+    });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `mypen-custom-map-${slugify(world.title)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setSandboxStatus("Exported custom map JSON.");
+  };
+
+  const handleImportCustomMap = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const validated = validateCustomMapImport(parsed);
+      const rebuilt = buildWorldGraphFromCustomMap({
+        grid: validated.grid,
+        pois: validated.pois,
+        seedInfo: {
+          title: validated.title,
+          place: validated.place,
+          premise: world.premise,
+          tone: world.tone,
+          scale: "regional",
+          themes: "custom map",
+          mapStyle: "coastal",
+        },
+        existingLore: world.lore,
+      });
+      await onUpdateWorld(
+        bumpWorldVersion({
+          ...world,
+          mapMode: "custom",
+          continentGrid: rebuilt.grid,
+          atlasNodes: rebuilt.nodes,
+          routes: rebuilt.routes,
+          mapPlans: { ...world.mapPlans, ...rebuilt.mapPlans },
+        }),
+      );
+      if (rebuilt.nodes[0]) {
+        setSelectedNodeId(rebuilt.nodes[0].id);
+        setSelectedRouteId(null);
+      }
+      setSandboxStatus(`Imported "${validated.title}" (${validated.pois.length} POIs).`);
+    } catch (err) {
+      setSandboxStatus(
+        err instanceof Error ? err.message : "Failed to import custom map JSON.",
+      );
+    }
+  };
+
   const isOnRouteOrPocket =
     Boolean(state.journey) ||
     activeTileMap?.kind === "route" ||
@@ -320,7 +649,27 @@ export const MapStudio: React.FC<MapStudioProps> = ({
             <>
               <button
                 type="button"
-                onClick={() => setEditPinsMode((v) => !v)}
+                data-testid="sandbox-editor-toggle"
+                onClick={() => {
+                  setSandboxMode((v) => !v);
+                  if (!sandboxMode) setEditPinsMode(false);
+                }}
+                aria-pressed={sandboxMode}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs whitespace-nowrap ${
+                  sandboxMode
+                    ? "border-[var(--teal)] text-[var(--teal)] bg-[var(--teal)]/15 font-medium"
+                    : "border-[var(--line)] text-[var(--ink-dim)] hover:text-[var(--ink)]"
+                }`}
+              >
+                <Paintbrush className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{sandboxMode ? "Close Sandbox" : "Sandbox Editor"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditPinsMode((v) => !v);
+                  if (!editPinsMode) setSandboxMode(false);
+                }}
                 aria-pressed={editPinsMode}
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs whitespace-nowrap ${
                   editPinsMode
@@ -362,10 +711,257 @@ export const MapStudio: React.FC<MapStudioProps> = ({
                 className="hidden"
                 aria-label="Upload custom atlas background image"
               />
+              <input
+                ref={customMapImportRef}
+                type="file"
+                accept="application/json,.json"
+                data-testid="sandbox-import-input"
+                onChange={(e) => void handleImportCustomMap(e)}
+                className="hidden"
+                aria-label="Import custom map JSON"
+              />
             </>
           )}
         </div>
       </div>
+
+      {/* Custom Map Sandbox Editor Panel */}
+      {subView === "atlas" && sandboxMode && (
+        <div
+          data-testid="sandbox-editor-panel"
+          className="rounded-xl border border-[var(--teal)]/45 bg-[var(--panel)] p-3.5 flex flex-col gap-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-semibold text-[var(--teal)]">
+                Custom Continent Sandbox · Terrain Locked: {activeContinentGrid.terrainLocked ? "On" : "Off"}
+              </div>
+              <div className="text-[11px] text-[var(--ink-dim)]">
+                Select a brush below, then click any grid cell on the Regional Atlas to paint terrain, roads, landmarks, or drop a POI.
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleExportCustomMap}
+                data-testid="sandbox-export-btn"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--line)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--brass)]"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Export JSON</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => customMapImportRef.current?.click()}
+                data-testid="sandbox-import-btn"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--line)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--brass)]"
+              >
+                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Import JSON</span>
+              </button>
+              {onStartCampaignOnCustomMap && (
+                <button
+                  type="button"
+                  data-testid="start-custom-campaign-btn"
+                  onClick={() =>
+                    void onStartCampaignOnCustomMap({
+                      title: `${world.title} (Custom)`,
+                      place: world.place,
+                      premise: world.premise,
+                      grid: activeContinentGrid,
+                      pois: world.atlasNodes,
+                    }).then(() => setSandboxMode(false))
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--brass)] text-[#1a1208] font-semibold"
+                >
+                  <Rocket className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Start Campaign on This Map</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Terrain, Road, Landmark, and POI Brushes */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {SANDBOX_TERRAINS.map((t) => {
+              const active = sandboxTool.kind === "terrain" && sandboxTool.terrain === t;
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  data-testid={`sandbox-brush-${t}`}
+                  onClick={() => setSandboxTool({ kind: "terrain", terrain: t })}
+                  className={`px-2 py-1 rounded border capitalize ${
+                    active
+                      ? "border-[var(--brass)] bg-[var(--brass-soft)] text-[var(--brass)] font-semibold"
+                      : "border-[var(--line)] bg-[var(--bg-2)] text-[var(--ink-dim)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  {t}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              data-testid="sandbox-brush-road"
+              onClick={() => setSandboxTool({ kind: "road", erase: false })}
+              className={`px-2 py-1 rounded border ${
+                sandboxTool.kind === "road" && !sandboxTool.erase
+                  ? "border-[var(--brass)] bg-[var(--brass-soft)] text-[var(--brass)] font-semibold"
+                  : "border-[var(--line)] bg-[var(--bg-2)] text-[var(--ink-dim)] hover:text-[var(--ink)]"
+              }`}
+            >
+              Road
+            </button>
+            <button
+              type="button"
+              onClick={() => setSandboxTool({ kind: "road", erase: true })}
+              className={`px-2 py-1 rounded border ${
+                sandboxTool.kind === "road" && sandboxTool.erase
+                  ? "border-[var(--rose)] bg-[var(--rose)]/15 text-[var(--rose)] font-semibold"
+                  : "border-[var(--line)] bg-[var(--bg-2)] text-[var(--ink-dim)] hover:text-[var(--ink)]"
+              }`}
+            >
+              Erase Road
+            </button>
+            {SANDBOX_LANDMARKS.map((lm) => {
+              const active = sandboxTool.kind === "landmark" && sandboxTool.landmark === lm;
+              return (
+                <button
+                  key={lm}
+                  type="button"
+                  data-testid={`sandbox-stamp-${lm}`}
+                  onClick={() => setSandboxTool({ kind: "landmark", landmark: lm })}
+                  className={`px-2 py-1 rounded border capitalize ${
+                    active
+                      ? "border-[var(--teal)] bg-[var(--teal)]/15 text-[var(--teal)] font-semibold"
+                      : "border-[var(--line)] bg-[var(--bg-2)] text-[var(--ink-dim)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  +{lm}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setSandboxTool({ kind: "landmark", landmark: "erase" })}
+              className={`px-2 py-1 rounded border ${
+                sandboxTool.kind === "landmark" && sandboxTool.landmark === "erase"
+                  ? "border-[var(--rose)] bg-[var(--rose)]/15 text-[var(--rose)] font-semibold"
+                  : "border-[var(--line)] bg-[var(--bg-2)] text-[var(--ink-dim)] hover:text-[var(--ink)]"
+              }`}
+            >
+              Clear Stamp
+            </button>
+            <button
+              type="button"
+              data-testid="sandbox-tool-add-poi"
+              onClick={() => setSandboxTool({ kind: "add-poi" })}
+              className={`px-2.5 py-1 rounded border font-medium ${
+                sandboxTool.kind === "add-poi"
+                  ? "border-[var(--brass)] bg-[var(--brass)] text-[#1a1208]"
+                  : "border-[var(--brass)]/50 bg-[var(--bg-2)] text-[var(--brass)]"
+              }`}
+            >
+              + Add POI Pin
+            </button>
+          </div>
+
+          {/* Selected POI Quick Rename / Kind / Visibility */}
+          {selectedNode && (
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--line-soft)]">
+              <span className="text-[11px] text-[var(--ink-faint)]">Selected Pin:</span>
+              <input
+                type="text"
+                aria-label="Rename selected POI"
+                value={selectedNode.name}
+                onChange={(e) => {
+                  const nextName = cleanText(e.target.value, 80, selectedNode.name);
+                  void onUpdateWorld(
+                    bumpWorldVersion({
+                      ...world,
+                      atlasNodes: world.atlasNodes.map((n) =>
+                        n.id === selectedNode.id ? { ...n, name: nextName } : n,
+                      ),
+                    }),
+                  );
+                }}
+                className="px-2 py-1 rounded bg-[var(--bg-2)] border border-[var(--line)] text-[var(--ink)] min-w-[140px]"
+              />
+              <select
+                aria-label="Selected POI kind"
+                value={selectedNode.kind}
+                onChange={(e) => {
+                  const nextKind = e.target.value as AtlasNodeKind;
+                  void onUpdateWorld(
+                    bumpWorldVersion({
+                      ...world,
+                      atlasNodes: world.atlasNodes.map((n) =>
+                        n.id === selectedNode.id ? { ...n, kind: nextKind } : n,
+                      ),
+                    }),
+                  );
+                }}
+                className="px-2 py-1 rounded bg-[var(--bg-2)] border border-[var(--line)] text-[var(--ink)]"
+              >
+                <option value="town">town</option>
+                <option value="settlement">settlement</option>
+                <option value="landmark">landmark</option>
+                <option value="dungeon">dungeon</option>
+              </select>
+              <select
+                aria-label="Selected POI visibility"
+                value={selectedNode.visibility}
+                onChange={(e) => {
+                  const vis = e.target.value as AtlasNodeVisibility;
+                  void onUpdateWorld(
+                    bumpWorldVersion({
+                      ...world,
+                      atlasNodes: world.atlasNodes.map((n) =>
+                        n.id === selectedNode.id ? { ...n, visibility: vis } : n,
+                      ),
+                    }),
+                  );
+                }}
+                className="px-2 py-1 rounded bg-[var(--bg-2)] border border-[var(--line)] text-[var(--ink)]"
+              >
+                <option value="discovered">discovered</option>
+                <option value="rumored">rumored</option>
+                <option value="director-only">director-only</option>
+              </select>
+              {world.atlasNodes.length > 1 && selectedNode.id !== world.startingLocationId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const remaining = world.atlasNodes.filter(
+                      (n) => n.id !== selectedNode.id,
+                    );
+                    const remainingRoutes = world.routes.filter(
+                      (r) => r.fromId !== selectedNode.id && r.toId !== selectedNode.id,
+                    );
+                    setSelectedNodeId(remaining[0]?.id || world.startingLocationId);
+                    void onUpdateWorld(
+                      bumpWorldVersion({
+                        ...world,
+                        atlasNodes: remaining,
+                        routes: remainingRoutes,
+                      }),
+                    );
+                  }}
+                  className="px-2 py-1 rounded border border-[var(--line)] text-[var(--rose)] hover:border-[var(--rose)]"
+                >
+                  Delete POI
+                </button>
+              )}
+              {sandboxStatus && (
+                <span className="text-[11px] text-[var(--teal)] ml-auto">
+                  {sandboxStatus}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Active Route Journey & Pocket Map Controls */}
       {(state.journey || isOnRouteOrPocket) && (
@@ -480,6 +1076,7 @@ export const MapStudio: React.FC<MapStudioProps> = ({
             journey={state.journey}
             directorOverlay={directorOverlay}
             editPinsMode={editPinsMode}
+            sandboxMode={sandboxMode}
             reduceMotion={reduceMotion}
             theme={theme}
             bgImageUrl={bgImageUrl}
@@ -498,6 +1095,7 @@ export const MapStudio: React.FC<MapStudioProps> = ({
                 setDragPos({ nodeId: node.id, x: node.x, y: node.y });
               }
             }}
+            onSandboxCellClick={handleSandboxCellClick}
             onPointerMove={handleSvgPointerMove}
             onPointerUpOrLeave={commitPinDrag}
           />
@@ -597,6 +1195,8 @@ export const MapStudio: React.FC<MapStudioProps> = ({
               mapData={activeTileMap}
               playerPos={state.playerPos}
               protagonistName={state.protagonist.name}
+              protagonistArchetype={state.protagonist.archetype}
+              protagonistEquipmentNames={protagonistEquipmentNames}
               reduceMotion={reduceMotion}
               worldLore={world.lore}
               directorOverlay={directorOverlay}

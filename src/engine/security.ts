@@ -1,5 +1,4 @@
 import { ATTRS, DND_5E_SKILLS, SLOTS } from "./config";
-import { DEFAULT_PAPER_DOLL, sanitizePaperDoll } from "./paperDoll";
 import type {
   AppSettings,
   AtlasNode,
@@ -7,9 +6,13 @@ import type {
   BiomeId,
   CheckResult,
   CheckSpec,
+  ContinentGridData,
+  ContinentTerrain,
   EquipSlot,
   InventoryItem,
+  LandmarkStampKind,
   LoreEntry,
+  MapMode,
   MapPlan,
   NpcRecord,
   PoiPlan,
@@ -21,6 +24,7 @@ import type {
   SkillEntry,
   TranscriptMessage,
   WorldDefinition,
+  WorldGeographySpec,
 } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -318,7 +322,6 @@ export function validateCharacterImport(raw: unknown): CharacterImportPreview {
     level: clampInt(sourceChar.level, 1, 20, 1),
     xp: clampInt(sourceChar.xp, 0, 1_000_000, 0),
     portraitAssetId: null,
-    paperDoll: sanitizePaperDoll(DEFAULT_PAPER_DOLL),
   };
 
   if (Number(sourceChar.level) !== protagonist.level && sourceChar.level !== undefined) {
@@ -433,7 +436,7 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
     const newId = slugify(oldId) + (nodeIdMap.has(slugify(oldId)) ? `-${i}` : "");
     nodeIdMap.set(oldId, newId);
     const vis = (
-      ["discovered", "rumored", "charted", "explored", "locked", "hidden", "director-only"] as const
+      ["discovered", "rumored", "locked", "hidden", "director-only"] as const
     ).includes(n.visibility as AtlasNode["visibility"])
       ? (n.visibility as AtlasNode["visibility"])
       : "discovered";
@@ -458,17 +461,7 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
       loreIds: Array.isArray(n.loreIds)
         ? n.loreIds.slice(0, 20).map((s) => slugify(s))
         : [],
-      status: cleanText(n.status, 40, "intact"),
-      hydrated: n.hydrated === true,
-      mapVersion: clampInt(n.mapVersion, 0, 999_999, 0),
-      significance: {
-        score: clampInt((n.significance as Record<string, unknown> | undefined)?.score, 0, 100, n.kind === "town" || n.kind === "city" ? 80 : 40),
-        band: (n.significance as Record<string, unknown> | undefined)?.band === "major" ? "major" : (n.significance as Record<string, unknown> | undefined)?.band === "minor" ? "minor" : "standard",
-      },
-      travelMinutes: n.travelMinutes && typeof n.travelMinutes === "object"
-        ? Object.fromEntries(Object.entries(n.travelMinutes).slice(0, 20).map(([id, minutes]) => [slugify(id), clampInt(minutes, 1, 100_000, 60)]))
-        : undefined,
-      labelOverride: n.labelOverride ? cleanText(n.labelOverride, 80) : undefined,
+      hydrated: typeof n.hydrated === "boolean" ? n.hydrated : undefined,
     });
   }
 
@@ -772,6 +765,160 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
     };
   }
 
+  const VALID_MAP_MODES: readonly MapMode[] = ["ai-designed", "seeded", "custom"];
+  const mapMode = VALID_MAP_MODES.includes(w.mapMode as MapMode)
+    ? (w.mapMode as MapMode)
+    : undefined;
+  const worldSeed =
+    typeof w.worldSeed === "string" && w.worldSeed.trim()
+      ? cleanText(w.worldSeed, 80)
+      : undefined;
+
+  const VALID_TERRAINS: readonly ContinentTerrain[] = [
+    "water",
+    "grass",
+    "sand",
+    "stone",
+    "snow",
+    "dirt",
+    "autumn",
+  ];
+  const VALID_LANDMARKS: readonly LandmarkStampKind[] = [
+    "castle",
+    "igloo",
+    "trees",
+    "crystals",
+    "mushrooms",
+  ];
+
+  let continentGrid: ContinentGridData | undefined;
+  if (w.continentGrid && typeof w.continentGrid === "object" && !Array.isArray(w.continentGrid)) {
+    const cg = w.continentGrid as Record<string, unknown>;
+    const rows = Array.isArray(cg.terrain) ? cg.terrain : [];
+    const expectedH = 16;
+    const expectedW = 25;
+    if (rows.length === expectedH && rows.every((r) => Array.isArray(r) && r.length === expectedW)) {
+      const terrain: ContinentTerrain[][] = rows.map((row) =>
+        (row as unknown[]).map((cell) =>
+          VALID_TERRAINS.includes(cell as ContinentTerrain) ? (cell as ContinentTerrain) : "water",
+        ),
+      );
+      const rawRoads = Array.isArray(cg.roads) ? cg.roads : [];
+      const roads: boolean[][] = Array.from({ length: expectedH }, (_, ry) => {
+        const rr = rawRoads[ry];
+        return Array.isArray(rr) && rr.length === expectedW
+          ? rr.map((v) => Boolean(v))
+          : Array.from({ length: expectedW }, () => false);
+      });
+      const rawMarks = Array.isArray(cg.landmarks) ? cg.landmarks : [];
+      const landmarks = rawMarks
+        .slice(0, 120)
+        .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === "object"))
+        .map((l) => ({
+          x: clampInt(l.x, 0, expectedW - 1, 0),
+          y: clampInt(l.y, 0, expectedH - 1, 0),
+          kind: VALID_LANDMARKS.includes(l.kind as LandmarkStampKind)
+            ? (l.kind as LandmarkStampKind)
+            : "trees",
+          variant: Number.isFinite(Number(l.variant)) ? Math.round(Number(l.variant)) : 0,
+        }));
+      continentGrid = {
+        width: expectedW,
+        height: expectedH,
+        terrain,
+        roads,
+        landmarks,
+        terrainLocked: Boolean(cg.terrainLocked),
+      };
+    }
+  }
+
+  let geographySpec: WorldGeographySpec | undefined;
+  if (w.geographySpec && typeof w.geographySpec === "object" && !Array.isArray(w.geographySpec)) {
+    const gs = w.geographySpec as Record<string, unknown>;
+    const coast = (["harbor-bay", "continent", "archipelago", "peninsula", "inland"] as const).includes(
+      gs.coastlineProfile as WorldGeographySpec["coastlineProfile"],
+    )
+      ? (gs.coastlineProfile as WorldGeographySpec["coastlineProfile"])
+      : "continent";
+    const validLandBiomes = VALID_TERRAINS.filter(
+      (t): t is Exclude<ContinentTerrain, "water"> => t !== "water",
+    );
+    geographySpec = {
+      coastlineProfile: coast,
+      biomeZones: Array.isArray(gs.biomeZones)
+        ? gs.biomeZones
+            .slice(0, 8)
+            .filter((z): z is Record<string, unknown> => Boolean(z && typeof z === "object"))
+            .map((z, idx) => ({
+              id: slugify(z.id || `zone-${idx}`),
+              biome: validLandBiomes.includes(z.biome as Exclude<ContinentTerrain, "water">)
+                ? (z.biome as Exclude<ContinentTerrain, "water">)
+                : "grass",
+              centerX: clampNum(z.centerX, 0.05, 0.95, 0.5),
+              centerY: clampNum(z.centerY, 0.05, 0.95, 0.5),
+              radiusX: clampNum(z.radiusX, 0.1, 0.8, 0.35),
+              radiusY: clampNum(z.radiusY, 0.1, 0.8, 0.32),
+              weight: clampNum(z.weight, 0.3, 3, 1),
+            }))
+        : [],
+      mountainRanges: Array.isArray(gs.mountainRanges)
+        ? gs.mountainRanges
+            .slice(0, 6)
+            .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
+            .map((m, idx) => ({
+              name: cleanText(m.name, 60, `Ridge ${idx + 1}`),
+              fromX: clampNum(m.fromX, 0.05, 0.95, 0.3),
+              fromY: clampNum(m.fromY, 0.05, 0.95, 0.25),
+              toX: clampNum(m.toX, 0.05, 0.95, 0.6),
+              toY: clampNum(m.toY, 0.05, 0.95, 0.45),
+              width: clampInt(m.width, 1, 3, 1),
+              snowCapped: Boolean(m.snowCapped),
+            }))
+        : [],
+      roads: Array.isArray(gs.roads)
+        ? gs.roads
+            .slice(0, 20)
+            .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === "object"))
+            .map((r, idx) => ({
+              fromPoiId: nodeIdMap.get(cleanText(r.fromPoiId, 60)) || slugify(r.fromPoiId),
+              toPoiId: nodeIdMap.get(cleanText(r.toPoiId, 60)) || slugify(r.toPoiId),
+              name: cleanText(r.name, 80, `Road ${idx + 1}`),
+              danger: r.danger === "high" || r.danger === "moderate" ? r.danger : "low",
+            }))
+        : [],
+      pois: Array.isArray(gs.pois)
+        ? gs.pois
+            .slice(0, 20)
+            .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object"))
+            .map((p, idx) => ({
+              id: nodeIdMap.get(cleanText(p.id, 60)) || slugify(p.id || p.name || `poi-${idx}`),
+              name: cleanText(p.name, 80, `Point ${idx + 1}`),
+              kind: (["city", "town", "settlement", "dungeon", "landmark", "interior"] as const).includes(
+                p.kind as AtlasNode["kind"],
+              )
+                ? (p.kind as AtlasNode["kind"])
+                : "settlement",
+              visibility: (["discovered", "rumored", "locked", "hidden", "director-only"] as const).includes(
+                p.visibility as AtlasNode["visibility"],
+              )
+                ? (p.visibility as AtlasNode["visibility"])
+                : "discovered",
+              x: clampNum(p.x, 0.05, 0.95, 0.5),
+              y: clampNum(p.y, 0.05, 0.95, 0.5),
+              summary: cleanText(p.summary, 360),
+              services: Array.isArray(p.services)
+                ? p.services.slice(0, 8).map((s) => cleanText(s, 40)).filter(Boolean)
+                : [],
+              landmark: VALID_LANDMARKS.includes(p.landmark as LandmarkStampKind)
+                ? (p.landmark as LandmarkStampKind)
+                : undefined,
+              isStartingHub: Boolean(p.isStartingHub),
+            }))
+        : [],
+    };
+  }
+
   return {
     id: regenerateId("world"),
     version: clampInt(w.version, 1, 999_999, 1),
@@ -803,22 +950,11 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
     lore,
     npcTemplates,
     questTemplates,
-    worldPace: w.worldPace === "slow" || w.worldPace === "chaotic" ? w.worldPace : "standard",
-    stepsPerHour: clampInt(w.stepsPerHour, 1, 60, 6),
-    maxMajorEventsPerWeek: clampInt(w.maxMajorEventsPerWeek, 0, 10, 2),
-    worldEvents: Array.isArray(w.worldEvents) ? w.worldEvents.slice(-100).map((event, index) => {
-      const value = (event && typeof event === "object" ? event : {}) as Record<string, unknown>;
-      return {
-        id: cleanText(value.id, 100, `event-${index}`),
-        type: cleanText(value.type, 80, "world_event"),
-        severity: value.severity === "major" ? "major" as const : "minor" as const,
-        poiId: value.poiId ? slugify(value.poiId) : undefined,
-        status: value.status ? cleanText(value.status, 40) : undefined,
-        occurredAt: Number.isFinite(Number(value.occurredAt)) ? Number(value.occurredAt) : undefined,
-        at: value.at ? cleanText(value.at, 80) : undefined,
-      };
-    }) : [],
     customBackgroundAssetId: null,
+    mapMode,
+    worldSeed,
+    geographySpec,
+    continentGrid,
   };
 }
 

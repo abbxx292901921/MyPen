@@ -12,7 +12,6 @@ import { cleanText, regenerateId, validateImageUploadFile } from "../../engine/s
 import { clockLabel, equipItemToSlot, mod, proficiencyBonus } from "../../engine/state";
 import { getAsset, putAsset } from "../../services/db";
 import { AuroraAvatar } from "../AuroraAvatar";
-import { PaperDollCard } from "./PaperDollCard";
 import type {
   AppSettings,
   AttrKey,
@@ -383,17 +382,6 @@ export const SheetTab: React.FC<SheetTabProps> = ({
             <p className="text-xs text-[var(--ink-dim)] mt-2 leading-relaxed">
               {state.protagonist.description}
             </p>
-
-            <PaperDollCard
-              selection={state.protagonist.paperDoll}
-              busy={busy}
-              onCommit={(selection) =>
-                onUpdateState((prev) => ({
-                  ...prev,
-                  protagonist: { ...prev.protagonist, paperDoll: selection },
-                }))
-              }
-            />
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-faint)]">
               <span>
                 {state.protagonist.background ? `${state.protagonist.background} · ` : ""}

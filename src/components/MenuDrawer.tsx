@@ -1,6 +1,5 @@
 import React, { useRef } from "react";
 import {
-  Boxes,
   Download,
   FileJson,
   HardDrive,
@@ -43,7 +42,6 @@ interface MenuDrawerProps {
   onImportFile: (file: File) => void;
   onOpenSettings: () => void;
   onOpenArchitect: () => void;
-  onOpenAssetDebug: () => void;
   onRestartScenario: () => Promise<void>;
   onToggleSetting: (key: keyof AppSettings["toggles"]) => void;
   onClearAllData: () => Promise<void>;
@@ -77,7 +75,6 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
   onImportFile,
   onOpenSettings,
   onOpenArchitect,
-  onOpenAssetDebug,
   onRestartScenario,
   onToggleSetting,
   onClearAllData,
@@ -138,17 +135,6 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
             >
               <Sparkles className="w-4 h-4" aria-hidden="true" />
               <span>World Architect</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenAssetDebug();
-              }}
-              className="flex items-center gap-2 px-3 py-2.5 rounded-lg border border-[var(--line)] bg-[var(--bg-2)] text-xs text-[var(--ink-dim)] hover:border-[var(--brass)] hover:text-[var(--brass)]"
-            >
-              <Boxes className="w-4 h-4" aria-hidden="true" />
-              <span>Asset Debug</span>
             </button>
           </section>
 

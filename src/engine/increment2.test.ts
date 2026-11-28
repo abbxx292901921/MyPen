@@ -250,7 +250,7 @@ test("SW manifest builder and hardening rules preserve exact hashed assets and p
     CACHE_NAME,
   );
 
-  assert.equal(manifest.version, "mypen-v0.5.0");
+  assert.equal(manifest.version, "mypen-v0.3.2");
   assert.ok(manifest.assets.includes("./assets/index-Abc123.js"));
   assert.ok(manifest.assets.includes("./assets/index-Def456.css"));
   assert.ok(manifest.assets.includes("./icons/icon-192.svg"));
@@ -263,7 +263,7 @@ test("SW manifest builder and hardening rules preserve exact hashed assets and p
     path.resolve(process.cwd(), "public/sw.js"),
     "utf8",
   );
-  assert.match(swSource, /mypen-v0\.5\.0/);
+  assert.match(swSource, /mypen-v0\.3\.2/);
   assert.match(swSource, /ignoreSearch:\s*true/);
   assert.match(swSource, /ignoreVary:\s*true/);
   assert.match(swSource, /sw-assets\.json/);

@@ -4,8 +4,6 @@ A local-first literary interactive fiction PWA featuring **Aurora** (the World D
 
 ## Run, Test & Build
 
-The canonical repository is `abbxx292901921/MyPen`. Pushes to `main` run tests, type-check, build with the `/MyPen/` base path, and deploy `dist/` to GitHub Pages at `https://abbxx292901921.github.io/MyPen/`.
-
 ```bash
 npm install
 npm run dev      # Starts Vite dev server on http://localhost:3000
@@ -35,9 +33,8 @@ Open **Settings** (or click the active provider badge in the header) to configur
 - **d20 Checks & Undo**: When Aurora requests a 5e ability/skill check, click the d20 roll button on the check card. Use **Stop** to cancel an in-flight response or **Undo Last Turn** to restore the snapshot prior to the last beat.
 
 ### Atlas, Walkable Tile Maps & Dungeon Layers
-- **Phase 2 Generation Preview (`Menu → Asset Debug`)**: Seeded Kenney regional continent with hidden/rumored/charted/explored fog and pulsing `???` pins, plus an intact/ruined tavern-town toggle, auto-tiled RPG terrain, sprite-based characters/creatures, and a live door/open-space audit. World Architect Stage 1 includes persistent **World Pace**, **Steps per Hour**, and **Major Events per Week** controls.
-- **Regional Atlas (`Map` / `Split`)**: Hand-charted coastline, bathymetry, terrain motifs, settlement tier icons (`town`, `settlement`, `dungeon`), distinct route lines (known roads, rumored dashed tracks, active teal/brass journey paths), fog/uncharted treatments, compass rose, and league scale bar. Use **Focus Pin / Fit Chart** to zoom into the active pin on mobile/small panes, toggle **Map Key** for the legend, or use the quick-select strip below the chart. Toggle **Director Secrets** to inspect hidden/director-only lore and nodes, **Move Pins** to reposition pins, or **Atlas Skin** to attach a local PNG/JPEG/WebP map background (edits increment `world.version`).
-- **Walkable Tile Map**: Move with **WASD / Arrow keys**, the on-screen touch **D-pad**, or click/tap tiles. Walk onto or stand beside doors (`E` or the context button) to enter interiors and sub-floor layers such as `Seawall Cistern — Sub-Floor` (`interior-stone` chamber layout).
+- **Regional Atlas (`Map` / `Split`)**: Renders a 25×16 Kenney `mapPack_spritesheet.png` auto-tiled continent canvas underneath the cartographic SVG overlay (coastlines, roads, castles/igloos/trees/crystals/mushrooms, tiered pins, route lines, fog/uncharted treatments, compass rose, and league scale bar). Use **Focus Pin / Fit Chart** to zoom on mobile/small panes, toggle **Map Key** for the legend, **Director Secrets** to inspect hidden lore/nodes, **Move Pins** to drag pins, **Atlas Skin** for optional local artwork, or **Sandbox Editor** to paint terrain/roads/landmarks/POIs, export/import `mypen-custom-map` JSON, and click **Start Campaign on This Map**.
+- **Walkable Tile Map**: Uses Kenney `roguelikeSheet_transparent.png` terrain/building auto-tiles and layered `roguelikeChar_transparent.png` sprites reflecting protagonist archetype & equipped gear (with clean procedural Canvas fallbacks while sheets load). Move with **WASD / Arrow keys**, the on-screen touch **D-pad**, or click/tap tiles. Walk onto or stand beside doors (`E` or the context button) to enter interiors and sub-floor layers such as `Seawall Cistern — Sub-Floor`.
 - **Nearby POIs & Lore**: Walking beside a point of interest displays its description and any linked **Public Lore** (Director secrets remain hidden unless **Director Secrets** is enabled).
 - **Route Journeys & Fast Travel**: Choose **Walk Route Map**, **Journey on Atlas**, or **Fast Travel**. Significant road events surface real **Active Encounters** mid-route—including on Fast Travel—rather than silently teleporting past danger. Use **Look around**, **Step off the road** (deterministic seeded pocket map), and **Make camp** (`+2 HP`, `+60m`).
 
@@ -49,11 +46,14 @@ Open **Settings** (or click the active provider badge in the header) to configur
 - **Sheet**: Edit protagonist 5e attributes, skills, gear slots, and upload an optional local portrait; create, edit, or remove **Cast NPCs** with optional portraits.
 - **Lore**: Create, edit, and delete lore entries, link/unlink Atlas map pins and related lore, and maintain separate `publicText` vs. `directorSecret` fields.
 - **Save Library (`Menu`)**: Switch slots, start fresh runs per world, duplicate branches, rename atomically, and delete inactive slots (active slot deletion is blocked).
-- **7-Stage World Architect (`Menu`)**: Build custom worlds step-by-step in Live or explicit Offline mode, review and inline-edit generated seed/bible/atlas/routes/quests/lore in **Stage 5**, optionally record art direction or attach local cartographic artwork in **Stage 6**, edit opening prose in **Stage 7**, and canonize.
+- **7-Stage World Architect (`Menu`)**: Supports three clean New World map modes on the shared auto-tiler and World Graph:
+  1. **AI-Designed World (Default)**: No seed required — Aurora authors high-level `WorldGeographySpec` (`coastlineProfile`, `biomeZones`, `mountainRanges`, `roads`, `pois`) which the deterministic rasterizer converts to a continent grid and lazily hydrated settlement maps.
+  2. **Seeded Procedural**: Reproducible geography generated from an optional `worldSeed` (blank by default).
+  3. **Custom Map**: Paint terrain, roads, landmarks, and POIs on the 25×16 Kenney continent grid, export/import `mypen-custom-map` JSON, and launch immediately or generate story/quests on top of your locked terrain (`terrainLocked: true`).
 
 ## Export & Import Formats
 
-All JSON imports are schema-validated, HTML-escaped on render, stripped of credentials, clamped to safe bounds, and committed atomically to IndexedDB (`mypen` v2).
+All JSON imports are schema-validated, HTML-escaped on render, stripped of credentials, clamped to safe bounds, and committed atomically to IndexedDB (`mypen` v2). Custom painted continents can also be exported/imported directly via **Sandbox Editor** or the **World Architect** Custom Map painter using `"format": "mypen-custom-map"`.
 
 ### 1. Save Bundle (`"format": "mypen-bundle"` or `"mypen-save"`)
 Exported via **Menu → Export Save JSON**.

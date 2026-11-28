@@ -14,8 +14,8 @@ import {
   stepTacticalMove,
   type TacticalAction,
 } from "../engine/tactical";
+import { ensureNodeMapHydrated } from "../engine/continentGen";
 import { generatePocketMap } from "../engine/tileMapGen";
-import { advanceWorldSimulation, hydratePoi } from "../engine/worldSimulation";
 import { putSave } from "../services/db";
 import type { WorkspaceView } from "../components/HeaderBar";
 import type {
@@ -84,26 +84,24 @@ export function useMapActions({
       nodeId?: string,
     ) => {
       if (!activeSave || !activeWorld || busy) return;
-      const plan = activeWorld.mapPlans[targetMapId];
-      if (!plan) {
+      const initialPlan = activeWorld.mapPlans[targetMapId];
+      if (!initialPlan) {
         showToast(`Destination map "${targetMapId}" is not available yet.`, "warn");
         return;
       }
-      const nextNodeId = plan.atlasNodeId || nodeId || activeSave.currentNodeId;
+      const nextNodeId = initialPlan.atlasNodeId || nodeId || activeSave.currentNodeId;
+      const hydrated = ensureNodeMapHydrated(activeWorld, nextNodeId);
+      if (hydrated.changed) {
+        await persistWorldAndCache(hydrated.world);
+      }
+      const plan = hydrated.world.mapPlans[targetMapId] || initialPlan;
       const discoveredIds = activeSave.discoveredIds.includes(nextNodeId)
         ? activeSave.discoveredIds
         : [...activeSave.discoveredIds, nextNodeId];
 
-      const simulated = advanceWorldSimulation(activeWorld, activeSave, 3, "walking discovery");
-      const hydrated = hydratePoi(simulated.world, simulated.state, nextNodeId, {
-        activePoiId: activeSave.currentNodeId,
-        reason: "walking discovery",
-      });
-      if (simulated.events.length > 0 || hydrated.changed) {
-        await persistWorldAndCache(hydrated.world);
-      }
+      const applied = applyDelta(activeSave, { time: { advance_minutes: 3 } });
       const next: SaveProgress = {
-        ...hydrated.state,
+        ...applied.state,
         currentMapId: plan.id,
         currentNodeId: nextNodeId,
         location: plan.name || label,
@@ -130,9 +128,11 @@ export function useMapActions({
         const significant = findSignificantFastTravelEvent(route);
         if (significant) {
           const midProgress = Math.max(1, Math.floor(route.length / 2));
-          const simulated = advanceWorldSimulation(activeWorld, activeSave, midProgress * 20, "fast travel");
+          const applied = applyDelta(activeSave, {
+            time: { advance_minutes: midProgress * 20 },
+          });
           const encounter = createEncounterFromRouteEvent(
-            simulated.state,
+            applied.state,
             route,
             significant.event,
             midProgress,
@@ -151,14 +151,13 @@ export function useMapActions({
           };
           const routePlan = activeWorld.mapPlans[route.mapPlanId];
           const next: SaveProgress = {
-            ...simulated.state,
-            currentMapId: routePlan?.id || simulated.state.currentMapId,
+            ...applied.state,
+            currentMapId: routePlan?.id || applied.state.currentMapId,
             location: routePlan?.name || route.name,
-            playerPos: routePlan ? { ...routePlan.spawn } : simulated.state.playerPos,
+            playerPos: routePlan ? { ...routePlan.spawn } : applied.state.playerPos,
             journey,
             activeEncounter: encounter,
           };
-          if (simulated.events.length > 0) await persistWorldAndCache(simulated.world);
           await persistSaveAndCache(next);
           showToast(
             `Fast travel on ${route.name} interrupted: ${significant.event.title}.`,
@@ -167,29 +166,32 @@ export function useMapActions({
           return;
         }
 
-        const destPlan = destNode?.mapId
-          ? activeWorld.mapPlans[destNode.mapId]
+        const hydrated = ensureNodeMapHydrated(activeWorld, destId);
+        if (hydrated.changed) {
+          await persistWorldAndCache(hydrated.world);
+        }
+        const hydratedDestNode =
+          hydrated.world.atlasNodes.find((n) => n.id === destId) || destNode;
+        const destPlan = hydratedDestNode?.mapId
+          ? hydrated.world.mapPlans[hydratedDestNode.mapId]
           : null;
-        const simulated = advanceWorldSimulation(activeWorld, activeSave, route.length * 25, "fast travel");
-        const hydrated = hydratePoi(simulated.world, simulated.state, destId, {
-          activePoiId: activeSave.currentNodeId,
-          reason: "completed journey",
+        const applied = applyDelta(activeSave, {
+          time: { advance_minutes: route.length * 25 },
         });
-        if (simulated.events.length > 0 || hydrated.changed) await persistWorldAndCache(hydrated.world);
         const next: SaveProgress = {
-          ...hydrated.state,
+          ...applied.state,
           currentNodeId: destId,
           currentMapId: destPlan?.id || activeSave.currentMapId,
-          location: destPlan?.name || destNode?.name || activeSave.location,
+          location: destPlan?.name || hydratedDestNode?.name || activeSave.location,
           playerPos: destPlan ? { ...destPlan.spawn } : activeSave.playerPos,
-          discoveredIds: hydrated.state.discoveredIds.includes(destId)
-            ? hydrated.state.discoveredIds
-            : [...hydrated.state.discoveredIds, destId],
+          discoveredIds: activeSave.discoveredIds.includes(destId)
+            ? activeSave.discoveredIds
+            : [...activeSave.discoveredIds, destId],
           journey: null,
         };
         await persistSaveAndCache(next);
         showToast(
-          `Fast-traveled via ${route.name} to ${destNode?.name || destId}.`,
+          `Fast-traveled via ${route.name} to ${hydratedDestNode?.name || destId}.`,
           "info",
         );
         return;
@@ -271,29 +273,26 @@ export function useMapActions({
       }
 
       const nextProgress = j.progress + 1;
-      const simulated = advanceWorldSimulation(activeWorld, workingState, 25, "route travel step");
-      const applied = { state: simulated.state };
-      if (simulated.events.length > 0) await persistWorldAndCache(simulated.world);
+      const applied = applyDelta(workingState, { time: { advance_minutes: 25 } });
 
       if (nextProgress >= j.length) {
-        const destNode = activeWorld.atlasNodes.find((n) => n.id === j.toId);
+        const hydrated = ensureNodeMapHydrated(activeWorld, j.toId);
+        if (hydrated.changed) {
+          await persistWorldAndCache(hydrated.world);
+        }
+        const destNode = hydrated.world.atlasNodes.find((n) => n.id === j.toId);
         const destPlan = destNode?.mapId
-          ? activeWorld.mapPlans[destNode.mapId]
+          ? hydrated.world.mapPlans[destNode.mapId]
           : null;
-        const hydrated = hydratePoi(simulated.world, applied.state, j.toId, {
-          activePoiId: activeSave.currentNodeId,
-          reason: "completed journey",
-        });
-        if (hydrated.changed) await persistWorldAndCache(hydrated.world);
         const next: SaveProgress = {
-          ...hydrated.state,
+          ...applied.state,
           currentNodeId: j.toId,
           currentMapId: destPlan?.id || applied.state.currentMapId,
           location: destPlan?.name || destNode?.name || applied.state.location,
           playerPos: destPlan ? { ...destPlan.spawn } : applied.state.playerPos,
-          discoveredIds: hydrated.state.discoveredIds.includes(j.toId)
-            ? hydrated.state.discoveredIds
-            : [...hydrated.state.discoveredIds, j.toId],
+          discoveredIds: applied.state.discoveredIds.includes(j.toId)
+            ? applied.state.discoveredIds
+            : [...applied.state.discoveredIds, j.toId],
           journey: null,
         };
         await persistSaveAndCache(next);
@@ -392,10 +391,9 @@ export function useMapActions({
   }, [activeSave, activeWorld, busy, persistSaveAndCache, runTurn, setViewMode]);
 
   const handleMakeCamp = useCallback(async () => {
-    if (!activeSave || !activeWorld || busy) return;
-    const simulated = advanceWorldSimulation(activeWorld, activeSave, 60, "make camp");
-    if (simulated.events.length > 0) await persistWorldAndCache(simulated.world);
-    const applied = applyDelta(simulated.state, {
+    if (!activeSave || busy) return;
+    const applied = applyDelta(activeSave, {
+      time: { advance_minutes: 60 },
       health: { delta: 2 },
     });
     await persistSaveAndCache(applied.state);
@@ -403,7 +401,7 @@ export function useMapActions({
     if (viewMode === "story" || viewMode === "split") {
       await runTurn("Make camp beside the road and tend to gear.");
     }
-  }, [activeSave, activeWorld, busy, persistSaveAndCache, persistWorldAndCache, runTurn, showToast, viewMode]);
+  }, [activeSave, busy, persistSaveAndCache, runTurn, showToast, viewMode]);
 
   const handleAskAurora = useCallback(
     (topic: string) => {

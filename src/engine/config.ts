@@ -5,7 +5,7 @@ import type {
   ProviderPresetId,
 } from "./types";
 
-export const APP_VERSION = "0.5.0";
+export const APP_VERSION = "0.3.2";
 export const CACHE_PREFIX = "mypen-";
 export const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 export const DB_NAME = "mypen";

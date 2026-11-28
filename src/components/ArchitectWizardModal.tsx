@@ -1,12 +1,14 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   Compass,
+  Download,
   ImagePlus,
   RefreshCw,
   Rocket,
   Sparkles,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -21,17 +23,121 @@ import {
   runArchitectStageLive,
   validateArchitectDraft,
 } from "../engine/architect";
+import {
+  cloneContinentGrid,
+  CONTINENT_CELL_H,
+  CONTINENT_CELL_W,
+  CONTINENT_HEIGHT,
+  CONTINENT_WIDTH,
+  createBlankContinentGrid,
+  serializeCustomMapExport,
+  validateCustomMapImport,
+} from "../engine/continentGen";
+import {
+  pickContinentLandmarkTile,
+  pickContinentRoadTile,
+  pickContinentTerrainTile,
+} from "../engine/kenneyCatalog";
 import { activeProviderBadge } from "../engine/llm";
-import { cleanText, validateImageUploadFile } from "../engine/security";
+import { cleanText, slugify, validateImageUploadFile } from "../engine/security";
+import { useKenneyAssets } from "../services/kenneyAssets";
 import { getArchitectDraft, getAsset, putArchitectDraft, putAsset } from "../services/db";
 import type {
   AppSettings,
   ArchitectDraft,
   AtlasNode,
   AttrKey,
+  ContinentGridData,
+  ContinentTerrain,
+  LandmarkStampKind,
+  MapMode,
   RouteDefinition,
   WorldDefinition,
 } from "../engine/types";
+
+type WizardBrush =
+  | { kind: "terrain"; terrain: ContinentTerrain }
+  | { kind: "road"; erase?: boolean }
+  | { kind: "landmark"; landmark: LandmarkStampKind | "erase" }
+  | { kind: "add-poi" };
+
+const WIZARD_TERRAINS: readonly ContinentTerrain[] = [
+  "grass",
+  "sand",
+  "stone",
+  "snow",
+  "dirt",
+  "autumn",
+  "water",
+];
+
+const WIZARD_LANDMARKS: readonly LandmarkStampKind[] = [
+  "castle",
+  "igloo",
+  "trees",
+  "crystals",
+  "mushrooms",
+];
+
+const WIZARD_TERRAIN_COLOR: Record<ContinentTerrain, string> = {
+  water: "#163448",
+  grass: "#355e3b",
+  sand: "#b89f6d",
+  stone: "#5d646b",
+  snow: "#cbd8de",
+  dirt: "#7a5e44",
+  autumn: "#8c5738",
+};
+
+function createStarterCustomIsland(): {
+  grid: ContinentGridData;
+  pois: AtlasNode[];
+} {
+  const grid = createBlankContinentGrid("water", true);
+  for (let y = 4; y < 12; y += 1) {
+    for (let x = 5; x < 20; x += 1) {
+      grid.terrain[y][x] = x > 14 ? "autumn" : "grass";
+    }
+  }
+  for (let x = 7; x <= 16; x += 1) {
+    grid.roads[8][x] = true;
+  }
+  grid.landmarks.push(
+    { x: 7, y: 8, kind: "castle", variant: 0 },
+    { x: 16, y: 8, kind: "trees", variant: 1 },
+  );
+  const pois: AtlasNode[] = [
+    {
+      id: "custom-haven",
+      name: "Starter Haven",
+      kind: "town",
+      parentId: null,
+      mapId: "custom-haven-ext",
+      x: 7 * CONTINENT_CELL_W + CONTINENT_CELL_W / 2,
+      y: 8 * CONTINENT_CELL_H + CONTINENT_CELL_H / 2,
+      visibility: "discovered",
+      summary: "The starting harbor and crossroads of your custom continent.",
+      services: ["Inn & Hearth", "Provisioner"],
+      loreIds: [],
+      hydrated: true,
+    },
+    {
+      id: "eastern-outpost",
+      name: "Eastern Watch",
+      kind: "settlement",
+      parentId: null,
+      mapId: "eastern-outpost-ext",
+      x: 16 * CONTINENT_CELL_W + CONTINENT_CELL_W / 2,
+      y: 8 * CONTINENT_CELL_H + CONTINENT_CELL_H / 2,
+      visibility: "discovered",
+      summary: "An outer frontier lookout along the eastern road.",
+      services: ["Watchpost"],
+      loreIds: [],
+      hydrated: false,
+    },
+  ];
+  return { grid, pois };
+}
 
 interface ArchitectWizardModalProps {
   open: boolean;
@@ -83,7 +189,15 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
     null,
   );
   const [artworkError, setArtworkError] = useState<string | null>(null);
+  const [wizardBrush, setWizardBrush] = useState<WizardBrush>({
+    kind: "terrain",
+    terrain: "grass",
+  });
+  const [customStatus, setCustomStatus] = useState<string | null>(null);
   const artworkUploadRef = useRef<HTMLInputElement | null>(null);
+  const wizardCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const wizardImportRef = useRef<HTMLInputElement | null>(null);
+  const kenneyAssets = useKenneyAssets();
 
   useEffect(() => {
     if (!open) return;
@@ -124,6 +238,142 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
       if (objUrl) URL.revokeObjectURL(objUrl);
     };
   }, [open, draft.customBackgroundAssetId]);
+
+  const effectiveMapMode: MapMode = draft.mapMode || "ai-designed";
+  const customGrid = useMemo(
+    () => draft.customContinent || createBlankContinentGrid("water", true),
+    [draft.customContinent],
+  );
+  const customPois = useMemo(
+    () => draft.atlas?.nodes || [],
+    [draft.atlas?.nodes],
+  );
+
+  // Redraw Wizard Custom Map Painter Canvas when in stage 1 + custom mode
+  useEffect(() => {
+    if (!open || stage !== 1 || effectiveMapMode !== "custom") return;
+    const canvas = wizardCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const mapAtlas = kenneyAssets.sheets.mapAtlas;
+    ctx.fillStyle = "#122636";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = false;
+
+    for (let gy = 0; gy < customGrid.height; gy += 1) {
+      for (let gx = 0; gx < customGrid.width; gx += 1) {
+        const dx = gx * CONTINENT_CELL_W;
+        const dy = gy * CONTINENT_CELL_H;
+        const cell = customGrid.terrain[gy]?.[gx] ?? "water";
+
+        if (mapAtlas) {
+          const tSpec = pickContinentTerrainTile(customGrid.terrain, gx, gy);
+          if (tSpec.underRect) {
+            ctx.drawImage(
+              mapAtlas,
+              tSpec.underRect.x,
+              tSpec.underRect.y,
+              tSpec.underRect.w,
+              tSpec.underRect.h,
+              dx,
+              dy,
+              CONTINENT_CELL_W,
+              CONTINENT_CELL_H,
+            );
+          }
+          ctx.drawImage(
+            mapAtlas,
+            tSpec.rect.x,
+            tSpec.rect.y,
+            tSpec.rect.w,
+            tSpec.rect.h,
+            dx,
+            dy,
+            CONTINENT_CELL_W,
+            CONTINENT_CELL_H,
+          );
+          const roadSpec = pickContinentRoadTile(customGrid.roads, gx, gy);
+          if (roadSpec) {
+            ctx.drawImage(
+              mapAtlas,
+              roadSpec.rect.x,
+              roadSpec.rect.y,
+              roadSpec.rect.w,
+              roadSpec.rect.h,
+              dx,
+              dy,
+              CONTINENT_CELL_W,
+              CONTINENT_CELL_H,
+            );
+          }
+        } else {
+          ctx.fillStyle = WIZARD_TERRAIN_COLOR[cell];
+          ctx.fillRect(dx, dy, CONTINENT_CELL_W, CONTINENT_CELL_H);
+          if (customGrid.roads[gy]?.[gx]) {
+            ctx.fillStyle = "#d9a65c";
+            ctx.fillRect(dx + 12, dy + 12, 16, 16);
+          }
+        }
+      }
+    }
+
+    for (const lm of customGrid.landmarks) {
+      const dx = lm.x * CONTINENT_CELL_W;
+      const dy = lm.y * CONTINENT_CELL_H;
+      if (mapAtlas) {
+        const lSpec = pickContinentLandmarkTile(lm);
+        ctx.drawImage(
+          mapAtlas,
+          lSpec.rect.x,
+          lSpec.rect.y,
+          lSpec.rect.w,
+          lSpec.rect.h,
+          dx,
+          dy,
+          CONTINENT_CELL_W,
+          CONTINENT_CELL_H,
+        );
+      } else {
+        ctx.fillStyle = "#d9a65c";
+        ctx.fillRect(dx + 14, dy + 14, 12, 12);
+      }
+    }
+
+    // Light grid lines
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+    ctx.lineWidth = 1;
+    for (let gx = 0; gx <= CONTINENT_WIDTH; gx += 1) {
+      ctx.beginPath();
+      ctx.moveTo(gx * CONTINENT_CELL_W, 0);
+      ctx.lineTo(gx * CONTINENT_CELL_W, canvas.height);
+      ctx.stroke();
+    }
+    for (let gy = 0; gy <= CONTINENT_HEIGHT; gy += 1) {
+      ctx.beginPath();
+      ctx.moveTo(0, gy * CONTINENT_CELL_H);
+      ctx.lineTo(canvas.width, gy * CONTINENT_CELL_H);
+      ctx.stroke();
+    }
+
+    // POI markers
+    customPois.forEach((poi, idx) => {
+      ctx.fillStyle = idx === 0 ? "#67c3a4" : "#d9a65c";
+      ctx.beginPath();
+      ctx.arc(poi.x, poi.y, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#10141c";
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.font = "bold 14px Georgia, serif";
+      ctx.textAlign = "center";
+      ctx.lineWidth = 4;
+      ctx.strokeText(poi.name, poi.x, Math.max(20, poi.y - 16));
+      ctx.fillStyle = "#f4efe6";
+      ctx.fillText(poi.name, poi.x, Math.max(20, poi.y - 16));
+    });
+  }, [open, stage, effectiveMapMode, customGrid, customPois, kenneyAssets.sheets.mapAtlas]);
 
   if (!open) return null;
 
@@ -219,6 +469,161 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
       onClose();
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSelectMapMode = async (mode: MapMode) => {
+    if (mode === "custom") {
+      const starter = !draft.customContinent ? createStarterCustomIsland() : null;
+      await persistDraft({
+        ...draft,
+        mapMode: "custom",
+        customContinent: starter ? starter.grid : draft.customContinent,
+        atlas: starter
+          ? { nodes: starter.pois, routes: [], mapPlans: {} }
+          : draft.atlas,
+      });
+      return;
+    }
+    await persistDraft({
+      ...draft,
+      mapMode: mode,
+    });
+  };
+
+  const handleWizardCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = wizardCanvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const ax = Math.round(((e.clientX - rect.left) / rect.width) * canvas.width);
+    const ay = Math.round(((e.clientY - rect.top) / rect.height) * canvas.height);
+    const gx = Math.max(0, Math.min(CONTINENT_WIDTH - 1, Math.floor(ax / CONTINENT_CELL_W)));
+    const gy = Math.max(0, Math.min(CONTINENT_HEIGHT - 1, Math.floor(ay / CONTINENT_CELL_H)));
+
+    const nextGrid = cloneContinentGrid(customGrid);
+    nextGrid.terrainLocked = true;
+
+    if (wizardBrush.kind === "terrain") {
+      nextGrid.terrain[gy][gx] = wizardBrush.terrain;
+      if (wizardBrush.terrain === "water") {
+        nextGrid.roads[gy][gx] = false;
+        nextGrid.landmarks = nextGrid.landmarks.filter((l) => l.x !== gx || l.y !== gy);
+      }
+      void persistDraft({ ...draft, mapMode: "custom", customContinent: nextGrid });
+      return;
+    }
+
+    if (wizardBrush.kind === "road") {
+      nextGrid.roads[gy][gx] = !wizardBrush.erase;
+      if (!wizardBrush.erase && nextGrid.terrain[gy][gx] === "water") {
+        nextGrid.terrain[gy][gx] = "dirt";
+      }
+      void persistDraft({ ...draft, mapMode: "custom", customContinent: nextGrid });
+      return;
+    }
+
+    if (wizardBrush.kind === "landmark") {
+      nextGrid.landmarks = nextGrid.landmarks.filter((l) => l.x !== gx || l.y !== gy);
+      if (wizardBrush.landmark !== "erase") {
+        if (nextGrid.terrain[gy][gx] === "water") {
+          nextGrid.terrain[gy][gx] = wizardBrush.landmark === "igloo" ? "snow" : "grass";
+        }
+        nextGrid.landmarks.push({
+          x: gx,
+          y: gy,
+          kind: wizardBrush.landmark,
+          variant: (gx + gy) % 6,
+        });
+      }
+      void persistDraft({ ...draft, mapMode: "custom", customContinent: nextGrid });
+      return;
+    }
+
+    // add-poi
+    if (nextGrid.terrain[gy][gx] === "water") {
+      nextGrid.terrain[gy][gx] = "grass";
+    }
+    const idx = customPois.length + 1;
+    const name = `Landmark ${idx}`;
+    const id = slugify(`${name}-${Date.now().toString(36).slice(-3)}`);
+    const nextPois: AtlasNode[] = [
+      ...customPois,
+      {
+        id,
+        name,
+        kind: customPois.length === 0 ? "town" : "settlement",
+        parentId: null,
+        mapId: `${id}-ext`,
+        x: ax,
+        y: ay,
+        visibility: "discovered",
+        summary: `Custom POI placed at (${gx}, ${gy}).`,
+        services: ["Waystation"],
+        loreIds: [],
+        hydrated: customPois.length === 0,
+      },
+    ];
+    setCustomStatus(`Placed "${name}" at (${gx}, ${gy}).`);
+    void persistDraft({
+      ...draft,
+      mapMode: "custom",
+      customContinent: nextGrid,
+      atlas: {
+        nodes: nextPois,
+        routes: draft.atlas?.routes || [],
+        mapPlans: draft.atlas?.mapPlans || {},
+      },
+    });
+  };
+
+  const handleWizardExportCustomMap = () => {
+    const payload = serializeCustomMapExport({
+      title: draft.seed.title,
+      place: draft.seed.place,
+      grid: customGrid,
+      pois: customPois,
+    });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `mypen-custom-map-${slugify(draft.seed.title)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setCustomStatus("Exported custom map JSON.");
+  };
+
+  const handleWizardImportCustomMap = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const validated = validateCustomMapImport(JSON.parse(await file.text()));
+      await persistDraft({
+        ...draft,
+        mapMode: "custom",
+        seed: {
+          ...draft.seed,
+          title: validated.title || draft.seed.title,
+          place: validated.place || draft.seed.place,
+        },
+        customContinent: validated.grid,
+        atlas: {
+          nodes: validated.pois,
+          routes: [],
+          mapPlans: {},
+        },
+      });
+      setCustomStatus(`Imported "${validated.title}" (${validated.pois.length} POIs).`);
+    } catch (err) {
+      setCustomStatus(
+        err instanceof Error ? err.message : "Could not import custom map JSON.",
+      );
     }
   };
 
@@ -370,6 +775,323 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
 
           {stage === 1 && (
             <div className="space-y-4">
+              {/* Three New World Map Modes */}
+              <div
+                data-testid="map-mode-selector"
+                className="rounded-lg border border-[var(--line-soft)] bg-[var(--bg-2)] p-3 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] uppercase tracking-wider text-[var(--ink-faint)]">
+                    Continent Map Mode
+                  </span>
+                  <span className="text-[11px] text-[var(--ink-dim)]">
+                    {effectiveMapMode === "ai-designed"
+                      ? "Default · no seed required"
+                      : effectiveMapMode === "seeded"
+                        ? "Reproducible geography"
+                        : "Player-painted terrain locked"}
+                  </span>
+                </div>
+                <div className="grid sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      [
+                        "ai-designed",
+                        "AI-Designed World",
+                        "AI authors biome zones, ridges & POIs from your prompt — no seed needed.",
+                      ],
+                      [
+                        "seeded",
+                        "Seeded Procedural",
+                        "Deterministic continent & POIs generated from an optional seed.",
+                      ],
+                      [
+                        "custom",
+                        "Custom Map",
+                        "Paint terrain, roads & landmarks on the 25×16 Kenney grid.",
+                      ],
+                    ] as const
+                  ).map(([modeId, label, desc]) => {
+                    const active = effectiveMapMode === modeId;
+                    return (
+                      <button
+                        key={modeId}
+                        type="button"
+                        data-testid={`map-mode-${modeId}`}
+                        aria-pressed={active}
+                        onClick={() => void handleSelectMapMode(modeId)}
+                        className={`text-left p-2.5 rounded-lg border transition-colors ${
+                          active
+                            ? "border-[var(--brass)] bg-[var(--brass-soft)] text-[var(--ink)]"
+                            : "border-[var(--line)] bg-[var(--panel)] text-[var(--ink-dim)] hover:text-[var(--ink)]"
+                        }`}
+                      >
+                        <div
+                          className={`text-xs font-semibold ${
+                            active ? "text-[var(--brass)]" : "text-[var(--ink)]"
+                          }`}
+                        >
+                          {label}
+                        </div>
+                        <p className="text-[11px] text-[var(--ink-dim)] mt-0.5 leading-snug">
+                          {desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {effectiveMapMode === "seeded" && (
+                  <div className="pt-1">
+                    <label
+                      htmlFor="arch-world-seed"
+                      className="block text-[11px] text-[var(--ink-dim)] mb-1"
+                    >
+                      World Seed (optional — leave blank to derive from campaign title)
+                    </label>
+                    <input
+                      id="arch-world-seed"
+                      data-testid="world-seed-input"
+                      type="text"
+                      value={draft.worldSeed ?? ""}
+                      onChange={(e) =>
+                        void persistDraft({
+                          ...draft,
+                          worldSeed: e.target.value,
+                        })
+                      }
+                      placeholder="Optional seed phrase or number (blank by default)"
+                      className="w-full px-3 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--line)] text-[var(--ink)]"
+                    />
+                  </div>
+                )}
+
+                {effectiveMapMode === "custom" && (
+                  <div
+                    data-testid="wizard-custom-map-editor"
+                    className="pt-2 border-t border-[var(--line-soft)] space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-[var(--teal)] font-medium">
+                        25×16 Custom Continent Painter (Terrain Locked)
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const blank = createBlankContinentGrid("water", true);
+                            void persistDraft({
+                              ...draft,
+                              mapMode: "custom",
+                              customContinent: blank,
+                            });
+                          }}
+                          className="px-2 py-1 rounded border border-[var(--line)] bg-[var(--panel)] text-[var(--ink-dim)] hover:text-[var(--ink)]"
+                        >
+                          Clear Sea
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const starter = createStarterCustomIsland();
+                            void persistDraft({
+                              ...draft,
+                              mapMode: "custom",
+                              customContinent: starter.grid,
+                              atlas: {
+                                nodes: starter.pois,
+                                routes: [],
+                                mapPlans: {},
+                              },
+                            });
+                          }}
+                          className="px-2 py-1 rounded border border-[var(--line)] bg-[var(--panel)] text-[var(--ink-dim)] hover:text-[var(--ink)]"
+                        >
+                          Island Starter
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleWizardExportCustomMap}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--line)] bg-[var(--panel)] text-[var(--ink)]"
+                        >
+                          <Download className="w-3 h-3" aria-hidden="true" />
+                          <span>Export</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => wizardImportRef.current?.click()}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--line)] bg-[var(--panel)] text-[var(--ink)]"
+                        >
+                          <Upload className="w-3 h-3" aria-hidden="true" />
+                          <span>Import</span>
+                        </button>
+                        <input
+                          ref={wizardImportRef}
+                          type="file"
+                          accept="application/json,.json"
+                          onChange={(e) => void handleWizardImportCustomMap(e)}
+                          className="hidden"
+                          aria-label="Import custom map JSON into wizard"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1">
+                      {WIZARD_TERRAINS.map((t) => {
+                        const active =
+                          wizardBrush.kind === "terrain" && wizardBrush.terrain === t;
+                        return (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() =>
+                              setWizardBrush({ kind: "terrain", terrain: t })
+                            }
+                            className={`px-2 py-1 rounded border capitalize ${
+                              active
+                                ? "border-[var(--brass)] bg-[var(--brass-soft)] text-[var(--brass)] font-semibold"
+                                : "border-[var(--line)] bg-[var(--panel)] text-[var(--ink-dim)]"
+                            }`}
+                          >
+                            {t}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => setWizardBrush({ kind: "road", erase: false })}
+                        className={`px-2 py-1 rounded border ${
+                          wizardBrush.kind === "road" && !wizardBrush.erase
+                            ? "border-[var(--brass)] bg-[var(--brass-soft)] text-[var(--brass)] font-semibold"
+                            : "border-[var(--line)] bg-[var(--panel)] text-[var(--ink-dim)]"
+                        }`}
+                      >
+                        Road
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setWizardBrush({ kind: "road", erase: true })}
+                        className={`px-2 py-1 rounded border ${
+                          wizardBrush.kind === "road" && wizardBrush.erase
+                            ? "border-[var(--rose)] bg-[var(--rose)]/15 text-[var(--rose)] font-semibold"
+                            : "border-[var(--line)] bg-[var(--panel)] text-[var(--ink-dim)]"
+                        }`}
+                      >
+                        Erase Road
+                      </button>
+                      {WIZARD_LANDMARKS.map((lm) => (
+                        <button
+                          key={lm}
+                          type="button"
+                          onClick={() =>
+                            setWizardBrush({ kind: "landmark", landmark: lm })
+                          }
+                          className={`px-2 py-1 rounded border capitalize ${
+                            wizardBrush.kind === "landmark" &&
+                            wizardBrush.landmark === lm
+                              ? "border-[var(--teal)] bg-[var(--teal)]/15 text-[var(--teal)] font-semibold"
+                              : "border-[var(--line)] bg-[var(--panel)] text-[var(--ink-dim)]"
+                          }`}
+                        >
+                          +{lm}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setWizardBrush({ kind: "add-poi" })}
+                        className={`px-2 py-1 rounded border font-medium ${
+                          wizardBrush.kind === "add-poi"
+                            ? "border-[var(--brass)] bg-[var(--brass)] text-[#1a1208]"
+                            : "border-[var(--brass)]/50 bg-[var(--panel)] text-[var(--brass)]"
+                        }`}
+                      >
+                        + Add POI
+                      </button>
+                    </div>
+
+                    <div className="rounded-lg border border-[var(--line)] overflow-hidden bg-[#122636]">
+                      <canvas
+                        ref={wizardCanvasRef}
+                        width={CONTINENT_WIDTH * CONTINENT_CELL_W}
+                        height={CONTINENT_HEIGHT * CONTINENT_CELL_H}
+                        data-testid="wizard-custom-canvas"
+                        data-kenney-ready={kenneyAssets.sheets.mapAtlas ? "true" : "false"}
+                        onClick={handleWizardCanvasClick}
+                        className="w-full h-auto block cursor-crosshair pixel-canvas"
+                      />
+                    </div>
+
+                    {customPois.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {customPois.map((poi, idx) => (
+                          <div
+                            key={poi.id}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--line)] bg-[var(--panel)]"
+                          >
+                            <input
+                              type="text"
+                              aria-label={`Custom POI ${idx + 1} name`}
+                              value={poi.name}
+                              onChange={(e) => {
+                                const nextPois = customPois.map((p, i) =>
+                                  i === idx ? { ...p, name: e.target.value } : p,
+                                );
+                                void persistDraft({
+                                  ...draft,
+                                  atlas: {
+                                    nodes: nextPois,
+                                    routes: draft.atlas?.routes || [],
+                                    mapPlans: draft.atlas?.mapPlans || {},
+                                  },
+                                });
+                              }}
+                              className="w-28 bg-transparent text-[var(--ink)] focus:outline-none"
+                            />
+                            {customPois.length > 1 && (
+                              <button
+                                type="button"
+                                aria-label={`Remove ${poi.name}`}
+                                onClick={() => {
+                                  const nextPois = customPois.filter((_, i) => i !== idx);
+                                  void persistDraft({
+                                    ...draft,
+                                    atlas: {
+                                      nodes: nextPois,
+                                      routes: draft.atlas?.routes || [],
+                                      mapPlans: draft.atlas?.mapPlans || {},
+                                    },
+                                  });
+                                }}
+                                className="text-[var(--ink-faint)] hover:text-[var(--rose)]"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-[var(--ink-dim)]">
+                        {customStatus ||
+                          "Click Next & Generate to author Story & Quests on top of your locked custom map, or Start Campaign immediately."}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        data-testid="wizard-start-custom-btn"
+                        onClick={() => void handleLaunch()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--brass)] text-[#1a1208] font-semibold"
+                      >
+                        <Rocket className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Start Campaign on This Map</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="grid sm:grid-cols-2 gap-3">
                 <div>
                   <label
@@ -508,43 +1230,6 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
                   />
                 </div>
               </div>
-
-              <fieldset className="rounded-lg border border-[var(--line-soft)] bg-[var(--bg-2)] p-3">
-                <legend className="px-1 text-[11px] text-[var(--brass)]">World Pace</legend>
-                <div className="grid sm:grid-cols-3 gap-3">
-                  <label className="block text-[11px] text-[var(--ink-dim)]">Event & travel pressure
-                    <select
-                      aria-label="World Pace"
-                      value={draft.seed.worldPace || "standard"}
-                      onChange={(e) => void persistDraft({ ...draft, seed: { ...draft.seed, worldPace: e.target.value as ArchitectDraft["seed"]["worldPace"] } })}
-                      className="mt-1 w-full px-2 py-2 rounded bg-[var(--panel)] border border-[var(--line)] text-[var(--ink)]"
-                    >
-                      <option value="slow">Slow · 0.75× steps</option>
-                      <option value="standard">Standard · 1× steps</option>
-                      <option value="chaotic">Chaotic · 1.5× steps</option>
-                    </select>
-                  </label>
-                  <label className="block text-[11px] text-[var(--ink-dim)]">Steps per hour
-                    <input
-                      aria-label="Steps per hour"
-                      type="number" min={1} max={60}
-                      value={draft.seed.stepsPerHour || 6}
-                      onChange={(e) => void persistDraft({ ...draft, seed: { ...draft.seed, stepsPerHour: Math.max(1, Math.min(60, Number(e.target.value) || 6)) } })}
-                      className="mt-1 w-full px-2 py-1.5 rounded bg-[var(--panel)] border border-[var(--line)] text-[var(--ink)]"
-                    />
-                  </label>
-                  <label className="block text-[11px] text-[var(--ink-dim)]">Major events / week
-                    <input
-                      aria-label="Maximum major events per week"
-                      type="number" min={0} max={10}
-                      value={draft.seed.maxMajorEventsPerWeek ?? 2}
-                      onChange={(e) => void persistDraft({ ...draft, seed: { ...draft.seed, maxMajorEventsPerWeek: Math.max(0, Math.min(10, Number(e.target.value) || 0)) } })}
-                      className="mt-1 w-full px-2 py-1.5 rounded bg-[var(--panel)] border border-[var(--line)] text-[var(--ink)]"
-                    />
-                  </label>
-                </div>
-                <p className="mt-2 text-[10px] text-[var(--ink-faint)]">Travel, inns, and rest advance the same World Clock; off-screen POI events respect this weekly cap.</p>
-              </fieldset>
 
               <div className="rounded-lg border border-[var(--line-soft)] bg-[var(--bg-2)] p-3 space-y-2">
                 <div className="flex items-center justify-between">

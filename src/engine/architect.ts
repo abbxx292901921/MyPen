@@ -1,19 +1,24 @@
 import { DND_5E_STANDARD_ARRAY, GENERATOR_VERSION } from "./config";
+import {
+  buildAtlasFromContinentAndSpec,
+  buildWorldGraphFromCustomMap,
+  generateGeographySpecOffline,
+  rasterizeGeographyToContinent,
+  validateAndSanitizeGeographySpec,
+} from "./continentGen";
 import { streamChat, validateConnectionPreflight } from "./llm";
 import type { PromptMessage } from "./prompt";
 import { hashString, verifyMapReachability, generateTileMapFromPlan } from "./tileMapGen";
-import { DEFAULT_PAPER_DOLL, sanitizePaperDoll } from "./paperDoll";
 import { cleanText, slugify } from "./security";
 import type {
   AppSettings,
   ArchitectDraft,
   AtlasNode,
   LoreEntry,
-  MapPlan,
   NpcRecord,
   QuestRecord,
-  RouteDefinition,
   WorldDefinition,
+  WorldGeographySpec,
 } from "./types";
 
 export function createInitialArchitectDraft(): ArchitectDraft {
@@ -21,6 +26,8 @@ export function createInitialArchitectDraft(): ArchitectDraft {
     id: "architect-draft-current",
     updatedAt: Date.now(),
     activeStage: 1,
+    mapMode: "ai-designed",
+    worldSeed: "",
     seed: {
       title: "The Lantern Ward",
       place: "Cinderfen",
@@ -30,9 +37,6 @@ export function createInitialArchitectDraft(): ArchitectDraft {
       scale: "regional",
       themes: "memory, debt, shifting tides",
       mapStyle: "coastal",
-      worldPace: "standard",
-      stepsPerHour: 6,
-      maxMajorEventsPerWeek: 2,
       protagonist: {
         name: "Kestrel",
         pronouns: "she/her",
@@ -44,7 +48,6 @@ export function createInitialArchitectDraft(): ArchitectDraft {
         level: 1,
         xp: 0,
         portraitAssetId: null,
-        paperDoll: sanitizePaperDoll(DEFAULT_PAPER_DOLL),
       },
       attributes: {
         str: DND_5E_STANDARD_ARRAY[5], // 8
@@ -60,6 +63,8 @@ export function createInitialArchitectDraft(): ArchitectDraft {
         { name: "Stealth", attr: "dex", rank: 1 },
       ],
     },
+    geographySpec: null,
+    customContinent: null,
     bible: null,
     atlas: null,
     quests: null,
@@ -116,389 +121,55 @@ export function generateArchitectStage(
   }
 
   if (stage === 3) {
-    const hubId = slugify(s.place) || "haven";
-    const northId = `${hubId}-quay`;
-    const southId = `${hubId}-fen`;
-    const secretId = `${hubId}-undercroft`;
-
-    const nodes: AtlasNode[] = [
-      {
-        id: hubId,
-        name: s.place,
-        kind: "town",
-        parentId: null,
-        mapId: `${hubId}-ext`,
-        x: 260,
-        y: 320,
-        visibility: "discovered",
-        summary: `The main settlement of ${s.title}, anchored by its weathered lantern inn.`,
-        services: ["Lantern Inn", "Surveyor's Bench"],
-        loreIds: [`lore-${hubId}`],
-      },
-      {
-        id: northId,
-        name: `${s.place} North Quay`,
-        kind: "settlement",
-        parentId: null,
-        mapId: `${northId}-ext`,
-        x: 620,
-        y: 195,
-        visibility: "discovered",
-        summary: "Timber jetties and customs sheds at the mouth of the channel.",
-        services: ["Ferry Skiffs", "Supply Shed"],
-        loreIds: [`lore-${northId}`],
-      },
-      {
-        id: southId,
-        name: "Alder Weir",
-        kind: "settlement",
-        parentId: null,
-        mapId: `${southId}-ext`,
-        x: 700,
-        y: 450,
-        visibility: "rumored",
-        summary: "An old sluice settlement perched above tidal reed-beds.",
-        services: ["Weir Watchpost"],
-        loreIds: [],
-      },
-      {
-        id: secretId,
-        name: "Sunken Lens Undercroft",
-        kind: "dungeon",
-        parentId: hubId,
-        mapId: `${secretId}-map`,
-        x: 170,
-        y: 485,
-        visibility: "director-only",
-        summary: "A sealed stone cistern beneath the old seawall.",
-        services: [],
-        loreIds: [],
-      },
-    ];
-
-    const routeNorthId = `${hubId}-to-quay`;
-    const routeSouthId = `${hubId}-to-weir`;
-    const routes: RouteDefinition[] = [
-      {
-        id: routeNorthId,
-        name: "Harbor Causeway",
-        fromId: hubId,
-        toId: northId,
-        biome: "coastal-marsh",
-        length: 4,
-        seed: (seedNum % 9000) + 111,
-        danger: "low",
-        weatherExposure: "salt wind and fog",
-        landmarks: ["Broken Capstan", "Pilgrim Bellpost"],
-        mapPlanId: `${routeNorthId}-map`,
-        eventTable: [
-          {
-            id: "arch-ev-1",
-            kind: "quiet-rest",
-            title: "Cormorants on the Pilings",
-            description: "Sea-birds dry their wings along the timber posts in companionable silence.",
-            stakes: "Observe or keep walking.",
-            peaceful: true,
-          },
-          {
-            id: "arch-ev-2",
-            kind: "trader",
-            title: "Lantern-Oil Hawker",
-            description: "A handcart peddler offers dry wicks and harbor rumors.",
-            stakes: "Trade news or pass.",
-            peaceful: true,
-          },
-        ],
-      },
-      {
-        id: routeSouthId,
-        name: "Reedbank Track",
-        fromId: hubId,
-        toId: southId,
-        biome: "wooded-causeway",
-        length: 5,
-        seed: (seedNum % 9000) + 222,
-        danger: "moderate",
-        weatherExposure: "alder cover and culvert mist",
-        landmarks: ["Sunken Milestone", "Twin Alders"],
-        mapPlanId: `${routeSouthId}-map`,
-        eventTable: [
-          {
-            id: "arch-ev-3",
-            kind: "animal-sign",
-            title: "Heron Prints in Silt",
-            description: "Long three-toed tracks wind cleanly beside the dike.",
-            stakes: "Pause or press on.",
-            peaceful: true,
-          },
-        ],
-      },
-    ];
-
-    const mapPlans: Record<string, MapPlan> = {
-      [`${hubId}-ext`]: {
-        id: `${hubId}-ext`,
-        name: `${s.place} — Main Ward`,
-        parentId: null,
-        atlasNodeId: hubId,
-        kind: "settlement",
-        biome: s.mapStyle === "woodland" ? "wooded-causeway" : "harbor",
-        width: 20,
-        height: 16,
-        seed: (seedNum % 5000) + 1,
-        generatorVersion: GENERATOR_VERSION,
-        spawn: { x: 9, y: 8 },
-        buildings: [
-          {
-            id: `${hubId}-inn-b`,
-            name: "The Lantern Inn",
-            x: 5,
-            y: 3,
-            w: 6,
-            h: 4,
-            targetMapId: `${hubId}-inn`,
-            doorOffsetX: 3,
-          },
-        ],
-        pois: [
-          {
-            id: `${hubId}-bell`,
-            name: "Signal Horn Post",
-            kind: "examine",
-            x: 13,
-            y: 7,
-            description: "A bronze fog-horn bolted to basalt masonry.",
-          },
-        ],
-        npcs: [],
-        exits: [
-          {
-            side: "east",
-            x: 19,
-            y: 8,
-            targetMapId: `${routeNorthId}-map`,
-            targetSpawnX: 1,
-            targetSpawnY: 7,
-            label: "To Harbor Causeway",
-          },
-        ],
-      },
-      [`${hubId}-inn`]: {
-        id: `${hubId}-inn`,
-        name: "The Lantern Inn",
-        parentId: `${hubId}-ext`,
-        atlasNodeId: hubId,
-        kind: "interior",
-        biome: "interior-tavern",
-        width: 14,
-        height: 11,
-        seed: (seedNum % 5000) + 2,
-        generatorVersion: GENERATOR_VERSION,
-        spawn: { x: 7, y: 8 },
-        pois: [
-          {
-            id: "inn-hearth",
-            name: "Copper Hearth",
-            kind: "rest",
-            x: 4,
-            y: 3,
-            description: "Dry warmth and kettle steam.",
-          },
-        ],
-        npcs: [
-          {
-            npcId: "ward-keeper-sol",
-            name: "Keeper Solenne",
-            role: "Archivist",
-            x: 5,
-            y: 4,
-            spriteHue: "#d9a65c",
-          },
-        ],
-        exits: [
-          {
-            side: "door",
-            x: 7,
-            y: 10,
-            targetMapId: `${hubId}-ext`,
-            targetSpawnX: 8,
-            targetSpawnY: 8,
-            label: `Step out into ${s.place}`,
-          },
-        ],
-      },
-      [`${routeNorthId}-map`]: {
-        id: `${routeNorthId}-map`,
-        name: "Harbor Causeway",
-        parentId: null,
-        atlasNodeId: hubId,
-        kind: "route",
-        biome: "coastal-marsh",
-        width: 22,
-        height: 14,
-        seed: routes[0].seed,
-        generatorVersion: GENERATOR_VERSION,
-        spawn: { x: 2, y: 7 },
-        pois: [],
-        npcs: [],
-        exits: [
-          {
-            side: "west",
-            x: 0,
-            y: 7,
-            targetMapId: `${hubId}-ext`,
-            targetSpawnX: 17,
-            targetSpawnY: 8,
-            label: `Return to ${s.place}`,
-          },
-          {
-            side: "east",
-            x: 21,
-            y: 7,
-            targetMapId: `${northId}-ext`,
-            targetSpawnX: 2,
-            targetSpawnY: 7,
-            label: `Enter ${s.place} North Quay`,
-          },
-        ],
-      },
-      [`${northId}-ext`]: {
-        id: `${northId}-ext`,
-        name: `${s.place} North Quay`,
-        parentId: null,
-        atlasNodeId: northId,
-        kind: "settlement",
-        biome: "harbor",
-        width: 18,
-        height: 14,
-        seed: (seedNum % 5000) + 3,
-        generatorVersion: GENERATOR_VERSION,
-        spawn: { x: 2, y: 7 },
-        pois: [],
-        npcs: [
-          {
-            npcId: "broker-tamsin",
-            name: "Tamsin Reed",
-            role: "Ferry Broker",
-            x: 9,
-            y: 7,
-            spriteHue: "#67c3a4",
-          },
-        ],
-        exits: [
-          {
-            side: "west",
-            x: 0,
-            y: 7,
-            targetMapId: `${routeNorthId}-map`,
-            targetSpawnX: 19,
-            targetSpawnY: 7,
-            label: "To Harbor Causeway",
-          },
-        ],
-      },
-      [`${southId}-ext`]: {
-        id: `${southId}-ext`,
-        name: "Alder Weir",
-        parentId: null,
-        atlasNodeId: southId,
-        kind: "settlement",
-        biome: "coastal-marsh",
-        width: 18,
-        height: 14,
-        seed: (seedNum % 5000) + 4,
-        generatorVersion: GENERATOR_VERSION,
-        spawn: { x: 9, y: 7 },
-        pois: [],
-        npcs: [],
-        exits: [],
-      },
-      [`${routeSouthId}-map`]: {
-        id: `${routeSouthId}-map`,
-        name: "Reedbank Track",
-        parentId: null,
-        atlasNodeId: hubId,
-        kind: "route",
-        biome: "wooded-causeway",
-        width: 16,
-        height: 20,
-        seed: routes[1].seed,
-        generatorVersion: GENERATOR_VERSION,
-        spawn: { x: 7, y: 2 },
-        pois: [],
-        npcs: [],
-        exits: [
-          {
-            side: "north",
-            x: 7,
-            y: 0,
-            targetMapId: `${hubId}-ext`,
-            targetSpawnX: 9,
-            targetSpawnY: 13,
-            label: `Return to ${s.place}`,
-          },
-          {
-            side: "south",
-            x: 7,
-            y: 19,
-            targetMapId: `${southId}-ext`,
-            targetSpawnX: 9,
-            targetSpawnY: 7,
-            label: "Enter Alder Weir",
-          },
-        ],
-      },
-      [`${secretId}-map`]: {
-        id: `${secretId}-map`,
-        name: "Sunken Lens Undercroft",
-        parentId: `${hubId}-ext`,
-        atlasNodeId: secretId,
-        kind: "interior",
-        biome: "interior-stone",
-        width: 12,
-        height: 10,
-        seed: (seedNum % 5000) + 5,
-        generatorVersion: GENERATOR_VERSION,
-        spawn: { x: 6, y: 8 },
-        pois: [],
-        npcs: [],
-        exits: [
-          {
-            side: "door",
-            x: 6,
-            y: 9,
-            targetMapId: `${hubId}-ext`,
-            targetSpawnX: 9,
-            targetSpawnY: 8,
-            label: `Return to ${s.place}`,
-          },
-        ],
-      },
+    const mode = next.mapMode || "ai-designed";
+    const seedInfo = {
+      title: s.title,
+      place: s.place,
+      premise: s.premise,
+      tone: s.tone,
+      scale: s.scale,
+      themes: s.themes,
+      mapStyle: s.mapStyle,
+      worldSeed: mode === "seeded" ? next.worldSeed : "",
     };
 
-    next.atlas = { nodes, routes, mapPlans };
-    next.lore = [
-      {
-        id: `lore-${hubId}`,
-        title: s.place,
-        category: "location",
-        publicText: next.bible?.setting || s.premise,
-        directorSecret: next.bible?.secrets || "",
-        linkedNodeIds: [hubId, secretId],
-        linkedLoreIds: [`lore-${northId}`],
-        tags: ["settlement", s.mapStyle],
-      },
-      {
-        id: `lore-${northId}`,
-        title: `${s.place} North Quay`,
-        category: "location",
-        publicText: " customs sheds and ferry moorings at the harbor mouth.",
-        directorSecret: "Smugglers move unlogged glass prisms here at slack tide.",
-        linkedNodeIds: [northId],
-        linkedLoreIds: [`lore-${hubId}`],
-        tags: ["quay", "ferry"],
-      },
-    ];
+    if (mode === "custom" && next.customContinent) {
+      const built = buildWorldGraphFromCustomMap({
+        grid: next.customContinent,
+        pois: next.atlas?.nodes || [],
+        seedInfo,
+        cast: next.bible?.cast || [],
+        existingLore: next.lore || undefined,
+      });
+      next.customContinent = built.grid;
+      next.atlas = {
+        nodes: built.nodes,
+        routes: built.routes,
+        mapPlans: built.mapPlans,
+      };
+      next.lore = built.lore;
+    } else {
+      const spec = generateGeographySpecOffline(seedInfo);
+      const effectiveSeed =
+        mode === "seeded" && String(next.worldSeed || "").trim()
+          ? hashString(`seed:${String(next.worldSeed).trim()}:${s.scale}:${s.mapStyle}`)
+          : seedNum;
+      const grid = rasterizeGeographyToContinent(spec, effectiveSeed);
+      const built = buildAtlasFromContinentAndSpec({
+        spec,
+        grid,
+        seedInfo,
+        cast: next.bible?.cast || [],
+      });
+      next.geographySpec = spec;
+      next.customContinent = grid;
+      next.atlas = {
+        nodes: built.nodes,
+        routes: built.routes,
+        mapPlans: built.mapPlans,
+      };
+      next.lore = built.lore;
+    }
   }
 
   if (stage === 4) {
@@ -590,8 +261,11 @@ export function validateArchitectDraft(draft: ArchitectDraft): string[] {
     }
   }
 
-  // Validate tile map reachability for each map plan
+  // Validate tile map reachability & non-trapped exits for each map plan
   for (const plan of Object.values(atlas.mapPlans)) {
+    if (plan.kind === "settlement" && (!plan.exits || plan.exits.length === 0)) {
+      issues.push(`Settlement "${plan.name}" has no outgoing exits.`);
+    }
     const mapData = generateTileMapFromPlan(plan);
     const check = verifyMapReachability(mapData);
     if (!check.ok) {
@@ -614,7 +288,7 @@ export function canonizeArchitectDraft(draft: ArchitectDraft): {
   world: WorldDefinition;
   openingProse: string;
 } {
-  const completed =
+  let completed =
     draft.atlas && draft.bible && draft.quests && draft.openingProse
       ? draft
       : generateArchitectStage(
@@ -628,6 +302,26 @@ export function canonizeArchitectDraft(draft: ArchitectDraft): {
           7,
         );
 
+  if (!completed.atlas) {
+    completed = generateArchitectStage(completed, 3);
+  }
+
+  const mode = completed.mapMode || "ai-designed";
+  const seedNum =
+    mode === "seeded" && String(completed.worldSeed || "").trim()
+      ? hashString(
+          `seed:${String(completed.worldSeed).trim()}:${completed.seed.scale}:${completed.seed.mapStyle}`,
+        )
+      : hashString(completed.seed.title);
+
+  const continentGrid =
+    mode === "custom" && completed.customContinent
+      ? { ...completed.customContinent, terrainLocked: true }
+      : completed.customContinent ||
+        (completed.geographySpec
+          ? rasterizeGeographyToContinent(completed.geographySpec, seedNum)
+          : undefined);
+
   const hub = completed.atlas!.nodes[0];
   const world: WorldDefinition = {
     id: `world-${slugify(completed.seed.title)}-${Date.now().toString(36)}`,
@@ -637,7 +331,7 @@ export function canonizeArchitectDraft(draft: ArchitectDraft): {
     premise: completed.seed.premise,
     tone: completed.seed.tone,
     generatorVersion: GENERATOR_VERSION,
-    seed: hashString(completed.seed.title),
+    seed: seedNum,
     director: {
       name: "Aurora",
       title: "World Director",
@@ -646,23 +340,17 @@ export function canonizeArchitectDraft(draft: ArchitectDraft): {
     },
     startingLocationId: hub.id,
     startingMapId: hub.mapId || Object.keys(completed.atlas!.mapPlans)[0],
-    atlasNodes: completed.atlas!.nodes.map((node) => ({
-      ...node,
-      status: node.status || "intact",
-      hydrated: node.id === hub.id,
-      mapVersion: node.mapVersion || 0,
-      significance: node.significance || { score: node.id === hub.id ? 85 : 45, band: node.id === hub.id ? "major" : "standard" },
-    })),
+    atlasNodes: completed.atlas!.nodes,
     routes: completed.atlas!.routes,
     mapPlans: completed.atlas!.mapPlans,
     lore: completed.lore || [],
     npcTemplates: completed.bible?.cast || [],
     questTemplates: completed.quests || [],
-    worldPace: completed.seed.worldPace || "standard",
-    stepsPerHour: Math.max(1, Math.min(60, Math.round(completed.seed.stepsPerHour || 6))),
-    maxMajorEventsPerWeek: Math.max(0, Math.min(10, Math.round(completed.seed.maxMajorEventsPerWeek ?? 2))),
-    worldEvents: [],
     customBackgroundAssetId: completed.customBackgroundAssetId ?? null,
+    mapMode: mode,
+    worldSeed: mode === "seeded" ? completed.worldSeed || "" : undefined,
+    geographySpec: completed.geographySpec || undefined,
+    continentGrid,
   };
 
   return {
@@ -738,22 +426,57 @@ Generate Stage 2 (World Bible) as JSON:
   }
 
   if (stage === 3) {
+    if (draft.mapMode === "custom" && draft.customContinent) {
+      const existingPois = (draft.atlas?.nodes || []).map((n) => ({
+        id: n.id,
+        name: n.name,
+        kind: n.kind,
+        x: Math.round(n.x),
+        y: Math.round(n.y),
+      }));
+      return [
+        sys,
+        {
+          role: "user",
+          content: `${context}
+WORLD BIBLE: ${JSON.stringify(draft.bible || {})}
+CUSTOM LOCKED MAP POIS: ${JSON.stringify(existingPois)}
+The terrain is player-locked. Do NOT invent terrain matrices or change map geometry. Author lore entries and POI summaries only as JSON:
+{
+  "lore": [
+    { "id": "lore-slug", "title": "Title", "category": "location|faction|history|rumor|npc", "publicText": "...", "directorSecret": "...", "linkedNodeIds": ["poi-id"], "tags": ["tag"] }
+  ]
+}`,
+        },
+      ];
+    }
+
     return [
       sys,
       {
         role: "user",
         content: `${context}
 WORLD BIBLE: ${JSON.stringify(draft.bible || {})}
-Generate Stage 3 (Regional Atlas & Linked Lore) with 3-4 settlements/landmarks (including 1 director-only secret node), 2-3 connecting routes, and 2-4 lore entries as JSON:
+Generate Stage 3 as a high-level WorldGeographySpec + Linked Lore JSON.
+CRITICAL: Do NOT invent per-tile coordinates, sprite indices, or tile arrays. Only describe high-level geography (coastlineProfile, biomeZones, mountainRanges, roads, pois) and let the deterministic auto-tiler rasterize tiles:
 {
-  "nodes": [
-    { "id": "slug", "name": "Name", "kind": "town|settlement|landmark|dungeon", "x": 240, "y": 320, "visibility": "discovered|rumored|director-only", "summary": "...", "services": ["Inn"] }
-  ],
-  "routes": [
-    { "id": "route-slug", "name": "Road Name", "fromId": "node-slug-1", "toId": "node-slug-2", "biome": "coastal-marsh|wooded-causeway|harbor", "length": 4, "danger": "low|moderate|high", "weatherExposure": "...", "landmarks": ["..."] }
-  ],
+  "geographySpec": {
+    "coastlineProfile": "harbor-bay|continent|archipelago|peninsula|inland",
+    "biomeZones": [
+      { "id": "zone-1", "biome": "grass|sand|stone|snow|dirt|autumn", "centerX": 0.35, "centerY": 0.5, "radiusX": 0.4, "radiusY": 0.35, "weight": 1.2 }
+    ],
+    "mountainRanges": [
+      { "name": "Ridge Name", "fromX": 0.35, "fromY": 0.2, "toX": 0.6, "toY": 0.4, "width": 1, "snowCapped": false }
+    ],
+    "pois": [
+      { "id": "slug", "name": "Name", "kind": "town|settlement|landmark|dungeon", "visibility": "discovered|rumored|director-only", "x": 0.25, "y": 0.5, "summary": "...", "services": ["Inn"], "landmark": "castle|igloo|trees|crystals|mushrooms", "isStartingHub": true }
+    ],
+    "roads": [
+      { "fromPoiId": "slug-1", "toPoiId": "slug-2", "name": "Road Name", "danger": "low|moderate|high" }
+    ]
+  },
   "lore": [
-    { "id": "lore-slug", "title": "Title", "category": "location|faction|history|rumor|npc", "publicText": "...", "directorSecret": "...", "linkedNodeIds": ["node-slug"], "tags": ["tag"] }
+    { "id": "lore-slug", "title": "Title", "category": "location|faction|history|rumor|npc", "publicText": "...", "directorSecret": "...", "linkedNodeIds": ["slug"], "tags": ["tag"] }
   ]
 }`,
       },
@@ -807,115 +530,6 @@ Generate Stage 7 (Opening Prose — 2-3 literary paragraphs introducing ${s.prot
   ];
 }
 
-function buildMapPlansForLiveAtlas(
-  draft: ArchitectDraft,
-  nodes: AtlasNode[],
-  routes: RouteDefinition[],
-): Record<string, MapPlan> {
-  const mapPlans: Record<string, MapPlan> = {};
-  const seedBase = hashString(`${draft.seed.title}:${draft.seed.place}`);
-
-  nodes.forEach((node, idx) => {
-    const extId = node.mapId || `${node.id}-ext`;
-    node.mapId = extId;
-    const outgoing = routes.filter(
-      (r) => r.fromId === node.id || r.toId === node.id,
-    );
-    const exits = outgoing.slice(0, 2).map((r, ei) => ({
-      side: (ei === 0 ? "east" : "south") as "east" | "south",
-      x: ei === 0 ? 19 : 9,
-      y: ei === 0 ? 7 : 15,
-      targetMapId: r.mapPlanId,
-      targetSpawnX: ei === 0 ? 2 : 7,
-      targetSpawnY: ei === 0 ? 7 : 2,
-      label: `Travel ${r.name}`,
-    }));
-
-    mapPlans[extId] = {
-      id: extId,
-      name: node.name,
-      parentId: null,
-      atlasNodeId: node.id,
-      kind: node.visibility === "director-only" ? "interior" : "settlement",
-      biome:
-        node.visibility === "director-only"
-          ? "interior-stone"
-          : draft.seed.mapStyle === "woodland"
-            ? "wooded-causeway"
-            : "harbor",
-      width: 20,
-      height: 16,
-      seed: ((seedBase + idx * 73) % 9000) + 100,
-      generatorVersion: GENERATOR_VERSION,
-      spawn: { x: 9, y: 8 },
-      pois: [
-        {
-          id: `${node.id}-landmark`,
-          name: `${node.name} Marker`,
-          kind: "examine",
-          x: 11,
-          y: 6,
-          description: node.summary || `A notable point in ${node.name}.`,
-        },
-      ],
-      npcs: [],
-      exits,
-    };
-  });
-
-  routes.forEach((route, idx) => {
-    const fromNode = nodes.find((n) => n.id === route.fromId) || nodes[0];
-    const toNode = nodes.find((n) => n.id === route.toId) || nodes[0];
-    mapPlans[route.mapPlanId] = {
-      id: route.mapPlanId,
-      name: route.name,
-      parentId: null,
-      atlasNodeId: fromNode?.id || null,
-      kind: "route",
-      biome: route.biome,
-      width: 22,
-      height: 14,
-      seed: route.seed,
-      generatorVersion: GENERATOR_VERSION,
-      spawn: { x: 2, y: 7 },
-      pois: [],
-      npcs: [],
-      exits: [
-        {
-          side: "west",
-          x: 0,
-          y: 7,
-          targetMapId: fromNode.mapId || `${fromNode.id}-ext`,
-          targetSpawnX: 16,
-          targetSpawnY: 7,
-          label: `Return to ${fromNode.name}`,
-        },
-        {
-          side: "east",
-          x: 21,
-          y: 7,
-          targetMapId: toNode.mapId || `${toNode.id}-ext`,
-          targetSpawnX: 3,
-          targetSpawnY: 8,
-          label: `Enter ${toNode.name}`,
-        },
-      ],
-    };
-    if (!route.eventTable.length) {
-      route.eventTable.push({
-        id: `live-ev-${idx}`,
-        kind: "quiet-rest",
-        title: `Milestone on ${route.name}`,
-        description: `The road winds past ${route.landmarks[0] || "weathered boundary stones"}.`,
-        stakes: "Take in the road or press onward.",
-        peaceful: true,
-      });
-    }
-  });
-
-  return mapPlans;
-}
-
 export function parseArchitectStageResponse(
   draft: ArchitectDraft,
   stage: number,
@@ -952,79 +566,22 @@ export function parseArchitectStageResponse(
       startingSituation: cleanText(json.startingSituation, 300),
     };
   } else if (stage === 3) {
-    const nodesRaw = Array.isArray(json.nodes) ? json.nodes : [];
-    if (nodesRaw.length === 0) {
-      throw new Error("Stage 3 response must include at least one atlas node.");
-    }
-    const seenIds = new Set<string>();
-    const nodes: AtlasNode[] = nodesRaw.slice(0, 12).map((raw, idx) => {
-      const n = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-      let id = slugify(n.id || n.name || `node-${idx}`);
-      while (seenIds.has(id)) id = `${id}-${idx}`;
-      seenIds.add(id);
-      const vis = (["discovered", "rumored", "charted", "explored", "locked", "hidden", "director-only"] as const).includes(
-        n.visibility as AtlasNode["visibility"],
-      )
-        ? (n.visibility as AtlasNode["visibility"])
-        : "discovered";
-      const kind = (["city", "town", "settlement", "dungeon", "landmark", "interior"] as const).includes(
-        n.kind as AtlasNode["kind"],
-      )
-        ? (n.kind as AtlasNode["kind"])
-        : "settlement";
-      return {
-        id,
-        name: cleanText(n.name, 80, `Settlement ${idx + 1}`),
-        kind,
-        parentId: null,
-        mapId: `${id}-ext`,
-        x: Math.max(80, Math.min(920, Number(n.x) || 220 + idx * 180)),
-        y: Math.max(80, Math.min(560, Number(n.y) || 240 + (idx % 2) * 160)),
-        visibility: vis,
-        summary: cleanText(n.summary, 400),
-        services: Array.isArray(n.services)
-          ? n.services.slice(0, 8).map((sv) => cleanText(sv, 40)).filter(Boolean)
-          : [],
-        loreIds: [],
-      };
-    });
+    const s = next.seed;
+    const mode = next.mapMode || "ai-designed";
+    const seedInfo = {
+      title: s.title,
+      place: s.place,
+      premise: s.premise,
+      tone: s.tone,
+      scale: s.scale,
+      themes: s.themes,
+      mapStyle: s.mapStyle,
+      worldSeed: mode === "seeded" ? next.worldSeed : "",
+    };
 
-    const nodeIds = new Set(nodes.map((n) => n.id));
-    const routesRaw = Array.isArray(json.routes) ? json.routes : [];
-    const routes: RouteDefinition[] = routesRaw.slice(0, 16).map((raw, idx) => {
-      const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-      const fromId = nodeIds.has(slugify(r.fromId)) ? slugify(r.fromId) : nodes[0].id;
-      const toId =
-        nodeIds.has(slugify(r.toId)) && slugify(r.toId) !== fromId
-          ? slugify(r.toId)
-          : (nodes[1] || nodes[0]).id;
-      const id = slugify(r.id || r.name || `route-${idx}`);
-      return {
-        id,
-        name: cleanText(r.name, 80, `Route ${idx + 1}`),
-        fromId,
-        toId,
-        biome:
-          r.biome === "wooded-causeway" || r.biome === "harbor" || r.biome === "coastal-marsh"
-            ? r.biome
-            : "coastal-marsh",
-        length: Math.max(2, Math.min(10, Math.round(Number(r.length) || 4))),
-        seed: (hashString(id) % 9000) + 100,
-        danger: r.danger === "high" || r.danger === "moderate" ? r.danger : "low",
-        weatherExposure: cleanText(r.weatherExposure, 120, "open road"),
-        landmarks: Array.isArray(r.landmarks)
-          ? r.landmarks.slice(0, 6).map((l) => cleanText(l, 80)).filter(Boolean)
-          : [],
-        mapPlanId: `${id}-map`,
-        eventTable: [],
-      };
-    });
-
-    const mapPlans = buildMapPlansForLiveAtlas(next, nodes, routes);
-    next.atlas = { nodes, routes, mapPlans };
-
-    if (Array.isArray(json.lore)) {
-      next.lore = json.lore.slice(0, 20).map((raw, idx) => {
+    const parseLoreList = (rawLore: unknown, validNodeIds: Set<string>): LoreEntry[] | null => {
+      if (!Array.isArray(rawLore)) return null;
+      return rawLore.slice(0, 20).map((raw, idx) => {
         const l = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
         return {
           id: slugify(l.id || l.title || `lore-${idx}`),
@@ -1037,7 +594,7 @@ export function parseArchitectStageResponse(
           publicText: cleanText(l.publicText, 1000),
           directorSecret: cleanText(l.directorSecret, 1000),
           linkedNodeIds: Array.isArray(l.linkedNodeIds)
-            ? l.linkedNodeIds.map((nid) => slugify(nid)).filter((nid) => nodeIds.has(nid))
+            ? l.linkedNodeIds.map((nid) => slugify(nid)).filter((nid) => validNodeIds.has(nid))
             : [],
           linkedLoreIds: [],
           tags: Array.isArray(l.tags)
@@ -1045,6 +602,99 @@ export function parseArchitectStageResponse(
             : [],
         };
       });
+    };
+
+    if (mode === "custom" && next.customContinent) {
+      const built = buildWorldGraphFromCustomMap({
+        grid: next.customContinent,
+        pois: next.atlas?.nodes || [],
+        seedInfo,
+        cast: next.bible?.cast || [],
+      });
+      next.customContinent = built.grid;
+      next.atlas = {
+        nodes: built.nodes,
+        routes: built.routes,
+        mapPlans: built.mapPlans,
+      };
+      const nodeIds = new Set(built.nodes.map((n) => n.id));
+      next.lore = parseLoreList(json.lore, nodeIds) || built.lore;
+    } else {
+      let rawSpecObj: Record<string, unknown> | null = null;
+      if (json.geographySpec && typeof json.geographySpec === "object" && !Array.isArray(json.geographySpec)) {
+        rawSpecObj = json.geographySpec as Record<string, unknown>;
+      } else if (Array.isArray(json.pois) || Array.isArray(json.biomeZones)) {
+        rawSpecObj = json;
+      } else if (Array.isArray(json.nodes) && json.nodes.length > 0) {
+        // Legacy fallback adapter: translate { nodes, routes } into high-level WorldGeographySpec
+        const rawNodes = json.nodes as Array<Record<string, unknown>>;
+        const convertedPois = rawNodes.slice(0, 10).map((n, idx) => {
+          const rawX = Number(n.x);
+          const rawY = Number(n.y);
+          return {
+            id: slugify(n.id || n.name || `node-${idx}`),
+            name: cleanText(n.name, 80, `Settlement ${idx + 1}`),
+            kind: n.kind,
+            visibility: n.visibility,
+            x: Number.isFinite(rawX) ? (rawX > 1 ? rawX / 1000 : rawX) : 0.25 + idx * 0.2,
+            y: Number.isFinite(rawY) ? (rawY > 1 ? rawY / 640 : rawY) : 0.35 + (idx % 2) * 0.25,
+            summary: cleanText(n.summary, 360),
+            services: Array.isArray(n.services) ? n.services : [],
+            isStartingHub: idx === 0,
+          };
+        });
+        const rawRoutes = Array.isArray(json.routes)
+          ? (json.routes as Array<Record<string, unknown>>)
+          : [];
+        const convertedRoads = rawRoutes.map((r, idx) => ({
+          fromPoiId: slugify(r.fromId || convertedPois[0]?.id),
+          toPoiId: slugify(r.toId || convertedPois[1]?.id || convertedPois[0]?.id),
+          name: cleanText(r.name, 80, `Route ${idx + 1}`),
+          danger: r.danger === "high" || r.danger === "moderate" ? r.danger : "low",
+        }));
+        rawSpecObj = {
+          coastlineProfile: s.mapStyle === "coastal" ? "harbor-bay" : "continent",
+          biomeZones: [
+            {
+              id: "zone-core",
+              biome: s.mapStyle === "stonework" ? "stone" : s.mapStyle === "woodland" ? "autumn" : "grass",
+              centerX: 0.48,
+              centerY: 0.5,
+              radiusX: 0.45,
+              radiusY: 0.42,
+              weight: 1.1,
+            },
+          ],
+          mountainRanges: [],
+          pois: convertedPois,
+          roads: convertedRoads,
+        };
+      } else {
+        throw new Error("Stage 3 response must include 'geographySpec' or atlas nodes.");
+      }
+
+      const spec: WorldGeographySpec = validateAndSanitizeGeographySpec(rawSpecObj, seedInfo);
+      const effectiveSeed =
+        mode === "seeded" && String(next.worldSeed || "").trim()
+          ? hashString(`seed:${String(next.worldSeed).trim()}:${s.scale}:${s.mapStyle}`)
+          : hashString(`${s.title}:${s.place}:${s.premise}`);
+      const grid = rasterizeGeographyToContinent(spec, effectiveSeed);
+      const built = buildAtlasFromContinentAndSpec({
+        spec,
+        grid,
+        seedInfo,
+        cast: next.bible?.cast || [],
+      });
+
+      next.geographySpec = spec;
+      next.customContinent = grid;
+      next.atlas = {
+        nodes: built.nodes,
+        routes: built.routes,
+        mapPlans: built.mapPlans,
+      };
+      const nodeIds = new Set(built.nodes.map((n) => n.id));
+      next.lore = parseLoreList(json.lore, nodeIds) || built.lore;
     }
   } else if (stage === 4) {
     const questsRaw = Array.isArray(json.quests) ? json.quests : [];

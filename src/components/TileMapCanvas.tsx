@@ -1,6 +1,11 @@
 import React, { useEffect, useRef } from "react";
 import { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Compass, DoorOpen } from "lucide-react";
 import { isTileWalkable } from "../engine/tileMapGen";
+import {
+  pickRpgTileDrawSpec,
+  selectCharacterSpriteLayers,
+} from "../engine/kenneyCatalog";
+import { useKenneyAssets } from "../services/kenneyAssets";
 import type {
   LoreEntry,
   NpcToken,
@@ -14,6 +19,8 @@ interface TileMapCanvasProps {
   mapData: TileMapData;
   playerPos: { x: number; y: number };
   protagonistName: string;
+  protagonistArchetype?: string;
+  protagonistEquipmentNames?: string[];
   reduceMotion: boolean;
   worldLore?: LoreEntry[];
   directorOverlay?: boolean;
@@ -98,6 +105,8 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
   mapData,
   playerPos,
   protagonistName,
+  protagonistArchetype = "Adventurer",
+  protagonistEquipmentNames = [],
   reduceMotion,
   worldLore = [],
   directorOverlay = false,
@@ -108,6 +117,7 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animPhaseRef = useRef(0);
+  const { ready, sheets } = useKenneyAssets();
 
   // Adjacent interactions within Manhattan distance <= 1
   const standingWarp = mapData.warps.find(
@@ -206,11 +216,59 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
 
       ctx.save();
       ctx.translate(-Math.round(camX), -Math.round(camY));
+      ctx.imageSmoothingEnabled = false;
+
+      const rpgSheet = sheets.rpg;
+      const charSheet = sheets.characters;
 
       for (let y = 0; y < mapData.height; y += 1) {
         for (let x = 0; x < mapData.width; x += 1) {
           const tile = mapData.tiles[y][x];
-          drawTile(ctx, tile, x * TILE_PX, y * TILE_PX, TILE_PX, pal, animPhaseRef.current, (x + y) % 2 === 0);
+          const px = x * TILE_PX;
+          const py = y * TILE_PX;
+          if (rpgSheet) {
+            const spec = pickRpgTileDrawSpec(tile, mapData.tiles, x, y, mapData.biome);
+            ctx.drawImage(
+              rpgSheet,
+              spec.baseRect.x,
+              spec.baseRect.y,
+              spec.baseRect.w,
+              spec.baseRect.h,
+              px,
+              py,
+              TILE_PX,
+              TILE_PX,
+            );
+            if (spec.overlayRect) {
+              ctx.drawImage(
+                rpgSheet,
+                spec.overlayRect.x,
+                spec.overlayRect.y,
+                spec.overlayRect.w,
+                spec.overlayRect.h,
+                px,
+                py,
+                TILE_PX,
+                TILE_PX,
+              );
+            }
+            if (tile === "water" && animPhaseRef.current === 1) {
+              ctx.fillStyle = "rgba(180, 225, 245, 0.14)";
+              ctx.fillRect(px + 6, py + 9, 8, 2);
+              ctx.fillRect(px + 11, py + 19, 7, 2);
+            } else if (tile === "lamp") {
+              ctx.fillStyle = "rgba(240, 207, 154, 0.18)";
+              ctx.beginPath();
+              ctx.arc(px + TILE_PX / 2, py + TILE_PX / 2, 12, 0, Math.PI * 2);
+              ctx.fill();
+            } else if (tile === "door" || tile === "exit") {
+              ctx.strokeStyle = "rgba(217, 166, 92, 0.55)";
+              ctx.lineWidth = 1.5;
+              ctx.strokeRect(px + 1, py + 1, TILE_PX - 2, TILE_PX - 2);
+            }
+          } else {
+            drawTile(ctx, tile, px, py, TILE_PX, pal, animPhaseRef.current, (x + y) % 2 === 0);
+          }
         }
       }
 
@@ -228,26 +286,81 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
 
       // Draw NPC tokens
       for (const npc of mapData.npcs) {
-        drawCharacterToken(
-          ctx,
-          npc.x * TILE_PX,
-          npc.y * TILE_PX,
-          TILE_PX,
-          npc.spriteHue || "#d9a65c",
-          npc.name.slice(0, 1).toUpperCase(),
-        );
+        const nx = npc.x * TILE_PX;
+        const ny = npc.y * TILE_PX;
+        if (charSheet) {
+          ctx.fillStyle = "rgba(0,0,0,0.4)";
+          ctx.beginPath();
+          ctx.ellipse(nx + TILE_PX / 2, ny + TILE_PX - 4, 8, 3.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          const stack = selectCharacterSpriteLayers(npc.role, npc.npcId || npc.name);
+          for (const layer of stack.layers) {
+            ctx.drawImage(
+              charSheet,
+              layer.rect.x,
+              layer.rect.y,
+              layer.rect.w,
+              layer.rect.h,
+              nx,
+              ny,
+              TILE_PX,
+              TILE_PX,
+            );
+          }
+        } else {
+          drawCharacterToken(
+            ctx,
+            nx,
+            ny,
+            TILE_PX,
+            npc.spriteHue || "#d9a65c",
+            npc.name.slice(0, 1).toUpperCase(),
+          );
+        }
       }
 
       // Draw Player token
-      drawCharacterToken(
-        ctx,
-        playerPos.x * TILE_PX,
-        playerPos.y * TILE_PX,
-        TILE_PX,
-        "#f0cf9a",
-        protagonistName.slice(0, 1).toUpperCase() || "P",
-        true,
-      );
+      const px = playerPos.x * TILE_PX;
+      const py = playerPos.y * TILE_PX;
+      if (charSheet) {
+        ctx.fillStyle = "rgba(0,0,0,0.48)";
+        ctx.beginPath();
+        ctx.ellipse(px + TILE_PX / 2, py + TILE_PX - 4, 9, 4, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(240, 207, 154, 0.85)";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(px + TILE_PX / 2, py + TILE_PX / 2, TILE_PX / 2 - 2, 0, Math.PI * 2);
+        ctx.stroke();
+        const playerStack = selectCharacterSpriteLayers(
+          protagonistArchetype,
+          protagonistName,
+          protagonistEquipmentNames,
+        );
+        for (const layer of playerStack.layers) {
+          ctx.drawImage(
+            charSheet,
+            layer.rect.x,
+            layer.rect.y,
+            layer.rect.w,
+            layer.rect.h,
+            px,
+            py,
+            TILE_PX,
+            TILE_PX,
+          );
+        }
+      } else {
+        drawCharacterToken(
+          ctx,
+          px,
+          py,
+          TILE_PX,
+          "#f0cf9a",
+          protagonistName.slice(0, 1).toUpperCase() || "P",
+          true,
+        );
+      }
 
       ctx.restore();
 
@@ -260,7 +373,17 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [mapData, playerPos.x, playerPos.y, protagonistName, reduceMotion]);
+  }, [
+    mapData,
+    playerPos.x,
+    playerPos.y,
+    protagonistName,
+    protagonistArchetype,
+    protagonistEquipmentNames,
+    reduceMotion,
+    ready,
+    sheets,
+  ]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -309,6 +432,7 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
           width={560}
           height={360}
           data-testid="tile-map-canvas"
+          data-kenney-ready={sheets.rpg && sheets.characters ? "true" : "false"}
           onClick={handleCanvasClick}
           className="w-full h-auto block pixel-canvas cursor-crosshair"
           aria-label={`Walkable tile map of ${mapData.name}. Use WASD, arrow keys, D-pad, or tap tiles to move.`}

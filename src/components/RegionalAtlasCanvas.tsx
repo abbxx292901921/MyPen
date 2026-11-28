@@ -1,5 +1,5 @@
-import React, { useId, useMemo, useState } from "react";
-import { BookOpen, Compass, Maximize2, ZoomIn } from "lucide-react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import { BookOpen, Maximize2, ZoomIn } from "lucide-react";
 import {
   ATLAS_VIEWBOX,
   buildAtlasCartographyLayout,
@@ -8,12 +8,33 @@ import {
   type CartographicNode,
   type CartographicRoute,
 } from "../engine/atlasCartography";
+import {
+  CONTINENT_CELL_H,
+  CONTINENT_CELL_W,
+  deriveContinentFromWorld,
+} from "../engine/continentGen";
+import {
+  pickContinentLandmarkTile,
+  pickContinentRoadTile,
+  pickContinentTerrainTile,
+} from "../engine/kenneyCatalog";
+import { useKenneyAssets } from "../services/kenneyAssets";
 import type {
   AtlasNode,
+  ContinentTerrain,
   JourneyState,
-  RouteDefinition,
   WorldDefinition,
 } from "../engine/types";
+
+const TERRAIN_FALLBACK_COLOR: Record<ContinentTerrain, string> = {
+  water: "#163448",
+  grass: "#355e3b",
+  sand: "#b89f6d",
+  stone: "#5d646b",
+  snow: "#cbd8de",
+  dirt: "#7a5e44",
+  autumn: "#8c5738",
+};
 
 interface RegionalAtlasCanvasProps {
   world: WorldDefinition;
@@ -26,6 +47,7 @@ interface RegionalAtlasCanvasProps {
   journey: JourneyState | null;
   directorOverlay: boolean;
   editPinsMode: boolean;
+  sandboxMode?: boolean;
   reduceMotion: boolean;
   theme?: "ink" | "paper";
   bgImageUrl: string | null;
@@ -34,6 +56,7 @@ interface RegionalAtlasCanvasProps {
   onSelectNode: (nodeId: string) => void;
   onSelectRoute: (routeId: string) => void;
   onStartPinDrag: (node: AtlasNode) => void;
+  onSandboxCellClick?: (gx: number, gy: number, atlasX: number, atlasY: number) => void;
   onPointerMove: (e: React.PointerEvent<SVGSVGElement>) => void;
   onPointerUpOrLeave: () => void;
 }
@@ -70,6 +93,7 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
   journey,
   directorOverlay,
   editPinsMode,
+  sandboxMode = false,
   reduceMotion,
   theme = "ink",
   bgImageUrl,
@@ -78,6 +102,7 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
   onSelectNode,
   onSelectRoute,
   onStartPinDrag,
+  onSandboxCellClick,
   onPointerMove,
   onPointerUpOrLeave,
 }) => {
@@ -85,8 +110,14 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
   const [zoomMode, setZoomMode] = useState<"fit" | "focus">("fit");
   const [showLegend, setShowLegend] = useState(true);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const continentCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const assets = useKenneyAssets();
 
   const palette = useMemo(() => getAtlasPalette(theme), [theme]);
+  const continentGrid = useMemo(
+    () => world.continentGrid ?? deriveContinentFromWorld(world),
+    [world],
+  );
 
   const layout = useMemo(
     () =>
@@ -115,9 +146,125 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
   }, [layout.nodes, layout.routes, selectedNodeId, selectedRouteId]);
 
   const activeBox = useMemo(
-    () => computeViewBox(zoomMode, editPinsMode, focusCoords),
-    [zoomMode, editPinsMode, focusCoords],
+    () => computeViewBox(zoomMode, editPinsMode || sandboxMode, focusCoords),
+    [zoomMode, editPinsMode, sandboxMode, focusCoords],
   );
+
+  useEffect(() => {
+    const canvas = continentCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const mapAtlas = assets.sheets.mapAtlas;
+    ctx.fillStyle = palette.seaDeep;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    ctx.scale(canvas.width / activeBox.w, canvas.height / activeBox.h);
+    ctx.translate(-activeBox.x, -activeBox.y);
+    ctx.imageSmoothingEnabled = false;
+
+    for (let gy = 0; gy < continentGrid.height; gy += 1) {
+      for (let gx = 0; gx < continentGrid.width; gx += 1) {
+        const dx = gx * CONTINENT_CELL_W;
+        const dy = gy * CONTINENT_CELL_H;
+        const cell = continentGrid.terrain[gy]?.[gx] ?? "water";
+
+        if (mapAtlas) {
+          const tSpec = pickContinentTerrainTile(continentGrid.terrain, gx, gy);
+          if (tSpec.underRect) {
+            ctx.drawImage(
+              mapAtlas,
+              tSpec.underRect.x,
+              tSpec.underRect.y,
+              tSpec.underRect.w,
+              tSpec.underRect.h,
+              dx,
+              dy,
+              CONTINENT_CELL_W,
+              CONTINENT_CELL_H,
+            );
+          }
+          ctx.drawImage(
+            mapAtlas,
+            tSpec.rect.x,
+            tSpec.rect.y,
+            tSpec.rect.w,
+            tSpec.rect.h,
+            dx,
+            dy,
+            CONTINENT_CELL_W,
+            CONTINENT_CELL_H,
+          );
+
+          const roadSpec = pickContinentRoadTile(continentGrid.roads, gx, gy);
+          if (roadSpec) {
+            ctx.drawImage(
+              mapAtlas,
+              roadSpec.rect.x,
+              roadSpec.rect.y,
+              roadSpec.rect.w,
+              roadSpec.rect.h,
+              dx,
+              dy,
+              CONTINENT_CELL_W,
+              CONTINENT_CELL_H,
+            );
+          }
+        } else {
+          ctx.fillStyle = TERRAIN_FALLBACK_COLOR[cell] || palette.landFill;
+          ctx.fillRect(dx, dy, CONTINENT_CELL_W, CONTINENT_CELL_H);
+          if (continentGrid.roads[gy]?.[gx]) {
+            ctx.fillStyle = "#c9a66b";
+            ctx.fillRect(dx + 12, dy + 12, CONTINENT_CELL_W - 24, CONTINENT_CELL_H - 24);
+          }
+        }
+      }
+    }
+
+    for (const lm of continentGrid.landmarks) {
+      const dx = lm.x * CONTINENT_CELL_W;
+      const dy = lm.y * CONTINENT_CELL_H;
+      if (mapAtlas) {
+        const lSpec = pickContinentLandmarkTile(lm);
+        ctx.drawImage(
+          mapAtlas,
+          lSpec.rect.x,
+          lSpec.rect.y,
+          lSpec.rect.w,
+          lSpec.rect.h,
+          dx,
+          dy,
+          CONTINENT_CELL_W,
+          CONTINENT_CELL_H,
+        );
+      } else {
+        ctx.fillStyle = palette.brass;
+        ctx.fillRect(dx + 14, dy + 14, 12, 12);
+      }
+    }
+
+    // Subtle cartographic grid lines when sandbox painting is active
+    if (sandboxMode) {
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+      ctx.lineWidth = 1;
+      for (let gx = 0; gx <= continentGrid.width; gx += 1) {
+        ctx.beginPath();
+        ctx.moveTo(gx * CONTINENT_CELL_W, 0);
+        ctx.lineTo(gx * CONTINENT_CELL_W, ATLAS_VIEWBOX.height);
+        ctx.stroke();
+      }
+      for (let gy = 0; gy <= continentGrid.height; gy += 1) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy * CONTINENT_CELL_H);
+        ctx.lineTo(ATLAS_VIEWBOX.width, gy * CONTINENT_CELL_H);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }, [continentGrid, activeBox, assets.sheets.mapAtlas, palette, sandboxMode]);
 
   const handleKeyActivate = (
     e: React.KeyboardEvent,
@@ -178,21 +325,47 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
         </div>
       </div>
 
-      {/* Main SVG Cartography Frame */}
+      {/* Main Canvas + SVG Cartography Frame */}
       <div
         className="relative rounded-xl border border-[var(--line)] overflow-hidden"
         style={{ backgroundColor: palette.seaDeep }}
       >
+        <canvas
+          ref={continentCanvasRef}
+          width={ATLAS_VIEWBOX.width}
+          height={ATLAS_VIEWBOX.height}
+          data-testid="continent-canvas"
+          data-kenney-ready={assets.sheets.mapAtlas ? "true" : "false"}
+          className="absolute inset-0 w-full h-full pointer-events-none block pixel-canvas"
+        />
         <svg
           ref={svgRef}
           viewBox={`${activeBox.x} ${activeBox.y} ${activeBox.w} ${activeBox.h}`}
           data-testid="regional-atlas-svg"
           data-theme-mode={theme}
-          data-zoom-mode={editPinsMode ? "fit" : zoomMode}
+          data-zoom-mode={editPinsMode || sandboxMode ? "fit" : zoomMode}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUpOrLeave}
           onPointerLeave={onPointerUpOrLeave}
-          className="w-full h-auto block select-none"
+          onClick={(e) => {
+            if (!sandboxMode || !onSandboxCellClick || !svgRef.current) return;
+            const rect = svgRef.current.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            const ax = activeBox.x + ((e.clientX - rect.left) / rect.width) * activeBox.w;
+            const ay = activeBox.y + ((e.clientY - rect.top) / rect.height) * activeBox.h;
+            const gx = Math.max(
+              0,
+              Math.min(continentGrid.width - 1, Math.floor(ax / CONTINENT_CELL_W)),
+            );
+            const gy = Math.max(
+              0,
+              Math.min(continentGrid.height - 1, Math.floor(ay / CONTINENT_CELL_H)),
+            );
+            onSandboxCellClick(gx, gy, Math.round(ax), Math.round(ay));
+          }}
+          className={`relative z-10 w-full h-auto block select-none ${
+            sandboxMode ? "cursor-crosshair" : ""
+          }`}
           role="img"
           aria-label={`Regional Atlas of ${world.title}`}
         >
@@ -272,7 +445,7 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
           <rect
             width="1000"
             height="640"
-            fill={`url(#${uid}-sea-grad)`}
+            fill={assets.sheets.mapAtlas ? "none" : `url(#${uid}-sea-grad)`}
             pointerEvents="none"
           />
 
@@ -284,10 +457,11 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
                 key={`bath-${idx}`}
                 d={d}
                 fill={palette.shallows}
-                fillOpacity="0.48"
+                fillOpacity={assets.sheets.mapAtlas ? 0.1 : 0.48}
                 stroke={palette.bathymetry}
                 strokeWidth="1.5"
                 strokeDasharray="6 6"
+                opacity={assets.sheets.mapAtlas ? 0.45 : 1}
               />
             ))}
 
@@ -321,17 +495,24 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
                   stroke={palette.bathymetry}
                   strokeWidth="7"
                   strokeLinejoin="round"
+                  opacity={assets.sheets.mapAtlas ? 0.35 : 1}
                 />
                 {/* Main land surface */}
                 <path
                   d={d}
                   fill={palette.landFill}
+                  fillOpacity={assets.sheets.mapAtlas ? 0.14 : 0.88}
                   stroke={palette.landShoreStroke}
                   strokeWidth="2.4"
                   strokeLinejoin="round"
+                  opacity={assets.sheets.mapAtlas ? 0.55 : 1}
                 />
                 {/* Quiet interior stipple */}
-                <path d={d} fill={`url(#${uid}-land-stipple)`} />
+                <path
+                  d={d}
+                  fill={`url(#${uid}-land-stipple)`}
+                  opacity={assets.sheets.mapAtlas ? 0.3 : 1}
+                />
               </g>
             ))}
 
@@ -487,23 +668,25 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
             </g>
 
             {/* 7. Routes Layer */}
-            {layout.routes.map((cr) => (
-              <AtlasRouteShape
-                key={cr.route.id}
-                cr={cr}
-                palette={palette}
-                isSelected={selectedRouteId === cr.route.id}
-                isHovered={hoveredId === `route:${cr.route.id}`}
-                reduceMotion={reduceMotion}
-                onSelect={() => onSelectRoute(cr.route.id)}
-                onKeyDown={(e) =>
-                  handleKeyActivate(e, () => onSelectRoute(cr.route.id))
-                }
-                onHoverChange={(hover) =>
-                  setHoveredId(hover ? `route:${cr.route.id}` : null)
-                }
-              />
-            ))}
+            <g style={{ pointerEvents: sandboxMode ? "none" : "auto" }}>
+              {layout.routes.map((cr) => (
+                <AtlasRouteShape
+                  key={cr.route.id}
+                  cr={cr}
+                  palette={palette}
+                  isSelected={selectedRouteId === cr.route.id}
+                  isHovered={hoveredId === `route:${cr.route.id}`}
+                  reduceMotion={reduceMotion}
+                  onSelect={() => onSelectRoute(cr.route.id)}
+                  onKeyDown={(e) =>
+                    handleKeyActivate(e, () => onSelectRoute(cr.route.id))
+                  }
+                  onHoverChange={(hover) =>
+                    setHoveredId(hover ? `route:${cr.route.id}` : null)
+                  }
+                />
+              ))}
+            </g>
 
             {/* 8. Settlements / Landmarks / Dungeons Layer */}
             {layout.nodes.map((cn) => {
@@ -1041,7 +1224,10 @@ const AtlasNodeShape: React.FC<{
       data-testid={`atlas-node-${cn.node.id}`}
       transform={`translate(${cn.x}, ${cn.y})`}
       onPointerDown={onPointerDown}
-      onClick={onSelect}
+      onClick={(e) => {
+        e.stopPropagation();
+        onSelect();
+      }}
       onKeyDown={onKeyDown}
       onMouseEnter={() => onHoverChange(true)}
       onMouseLeave={() => onHoverChange(false)}

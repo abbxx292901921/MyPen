@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ACTIVE_SAVE_KEY } from "../engine/config";
+import { ACTIVE_SAVE_KEY, GENERATOR_VERSION } from "../engine/config";
+import { buildWorldGraphFromCustomMap } from "../engine/continentGen";
 import { createHollowHourWorld, DEMO_OPENING } from "../engine/demoWorld";
 import {
   canDeleteSaveSlot,
   duplicateSaveSlot,
   selectSaveSlotOnBoot,
 } from "../engine/saveSlots";
-import { loadCharacterRegistry } from "../engine/paperDollRender";
 import {
+  cleanText,
   regenerateId,
+  slugify,
   stripSecretsFromSettings,
   validateCharacterImport,
   validateImageUploadFile,
@@ -18,6 +20,7 @@ import {
   type ValidatedSaveImport,
 } from "../engine/security";
 import { clone, createInitialProgress, hydrateProgress } from "../engine/state";
+import { hashString } from "../engine/tileMapGen";
 import type { TurnTokenManager } from "../engine/turnController";
 import type { PendingImportPayload } from "../components/ImportPreviewModal";
 import {
@@ -38,6 +41,8 @@ import {
 import type {
   AppSettings,
   ArchitectDraft,
+  AtlasNode,
+  ContinentGridData,
   SaveProgress,
   TranscriptMessage,
   WorldDefinition,
@@ -154,10 +159,7 @@ export function useMyPenWorkspace({
 
     const matchingWorld =
       worldRows.find((w) => w.id === chosenSaveRaw.worldId) || worldRows[0];
-    // Load the sprite registry first so save hydration can drop invalid item IDs
-// instead of carrying them. Failure must never block boot.
-    const characterRegistry = await loadCharacterRegistry().catch(() => undefined);
-    const chosenSave = hydrateProgress(chosenSaveRaw, matchingWorld, characterRegistry);
+    const chosenSave = hydrateProgress(chosenSaveRaw, matchingWorld);
     const msgs = await listMessages(chosenSave.id);
     lastStampRef.current = Math.max(
       Date.now(),
@@ -522,6 +524,98 @@ export function useMyPenWorkspace({
     [loadWorkspace, nextTimestamp, showToast, tokenMgrRef],
   );
 
+  const handleStartCampaignOnCustomMap = useCallback(
+    async ({
+      title,
+      place,
+      premise,
+      grid,
+      pois,
+    }: {
+      title: string;
+      place: string;
+      premise?: string;
+      grid: ContinentGridData;
+      pois: AtlasNode[];
+    }) => {
+      if (busy) return;
+      tokenMgrRef.current.invalidate();
+      const safeTitle = cleanText(title, 100, "Custom Realm");
+      const safePlace = cleanText(place, 100, pois[0]?.name || "Custom Haven");
+      const safePremise = cleanText(
+        premise,
+        360,
+        `An original frontier charted across ${safePlace}.`,
+      );
+      const seedInfo = {
+        title: safeTitle,
+        place: safePlace,
+        premise: safePremise,
+        tone: "grounded adventure",
+        scale: "regional" as const,
+        themes: "exploration, cartography",
+        mapStyle: "coastal" as const,
+      };
+      const built = buildWorldGraphFromCustomMap({
+        grid,
+        pois,
+        seedInfo,
+      });
+      const worldId = `${slugify(safeTitle)}-${Date.now().toString(36).slice(-4)}`;
+      const startNode = built.nodes[0];
+      const newWorld: WorldDefinition = {
+        id: worldId,
+        version: 1,
+        title: safeTitle,
+        place: safePlace,
+        premise: safePremise,
+        tone: seedInfo.tone,
+        generatorVersion: GENERATOR_VERSION,
+        seed: hashString(safeTitle),
+        director: {
+          name: "Aurora",
+          title: "Campaign Director",
+          style: "grounded cartographic fantasy",
+          voiceNote: "Observant, tactile, and faithful to the player's charted world.",
+        },
+        startingLocationId: startNode?.id || "haven",
+        startingMapId: startNode?.mapId || `${startNode?.id || "haven"}-ext`,
+        atlasNodes: built.nodes,
+        routes: built.routes,
+        mapPlans: built.mapPlans,
+        lore: built.lore,
+        npcTemplates: [],
+        questTemplates: [],
+        mapMode: "custom",
+        continentGrid: built.grid,
+      };
+      const freshSave = createInitialProgress(newWorld);
+      freshSave.recap = newWorld.premise;
+      const openingMsg: TranscriptMessage = {
+        id: regenerateId("msg"),
+        saveId: freshSave.id,
+        role: "narrator",
+        text: `${newWorld.premise}\n\n${freshSave.protagonist.name} stands at the edge of ${startNode?.name || newWorld.place}, fresh ink still drying on the regional chart.`,
+        createdAt: nextTimestamp([]),
+        suggestions: [
+          `Look around ${startNode?.name || newWorld.place}`,
+          "Inspect local roads on the atlas",
+          "Ask Aurora about nearby landmarks",
+        ],
+        stateBefore: clone(freshSave),
+        stateAfter: clone(freshSave),
+      };
+      await commitSaveBundleAtomic({
+        world: newWorld,
+        save: freshSave,
+        messages: [openingMsg],
+      });
+      await loadWorkspace(freshSave.id);
+      showToast(`Started campaign on custom map "${newWorld.title}".`, "info");
+    },
+    [busy, loadWorkspace, nextTimestamp, showToast, tokenMgrRef],
+  );
+
   const handleRestartScenario = useCallback(async () => {
     if (!activeSave || !activeWorld || busy) return;
     tokenMgrRef.current.invalidate();
@@ -591,6 +685,7 @@ export function useMyPenWorkspace({
     handleConfirmWorldImport,
     handleConfirmCharacterImport,
     handleLaunchArchitectWorld,
+    handleStartCampaignOnCustomMap,
     handleRestartScenario,
     handleClearAllData,
   };

@@ -20,7 +20,6 @@ import { MenuDrawer } from "./components/MenuDrawer";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { ImportPreviewModal } from "./components/ImportPreviewModal";
 import { ArchitectWizardModal } from "./components/ArchitectWizardModal";
-import { AssetDebugModal } from "./components/AssetDebugModal";
 import { TacticalEncounterModal } from "./components/TacticalEncounterModal";
 import { NarrativeEncounterCard } from "./components/NarrativeEncounterCard";
 import type { AppSettings } from "./engine/types";
@@ -59,7 +58,6 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [architectOpen, setArchitectOpen] = useState(false);
-  const [assetDebugOpen, setAssetDebugOpen] = useState(false);
 
   const [toast, setToast] = useState<{
     message: string;
@@ -330,6 +328,7 @@ export default function App() {
                 })
               }
               onUpdateWorld={workspace.persistWorldAndCache}
+              onStartCampaignOnCustomMap={workspace.handleStartCampaignOnCustomMap}
               onMovePlayer={mapActions.handleMovePlayer}
               onWarpToMap={mapActions.handleWarpToMap}
               onStartJourney={mapActions.handleStartJourney}
@@ -396,7 +395,6 @@ export default function App() {
         onImportFile={workspace.handleImportFile}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenArchitect={() => setArchitectOpen(true)}
-        onOpenAssetDebug={() => setAssetDebugOpen(true)}
         onRestartScenario={workspace.handleRestartScenario}
         onToggleSetting={(key) =>
           updateSettings({
@@ -431,18 +429,6 @@ export default function App() {
         onClose={() => setArchitectOpen(false)}
         onLaunchWorld={workspace.handleLaunchArchitectWorld}
       />
-
-      {assetDebugOpen && (
-        <AssetDebugModal
-          onClose={() => setAssetDebugOpen(false)}
-          world={activeWorld}
-          state={activeSave}
-          onCommitPhase2={async (nextWorld, nextState) => {
-            await workspace.persistWorldAndCache(nextWorld);
-            await workspace.persistSaveAndCache(nextState);
-          }}
-        />
-      )}
 
       <TacticalEncounterModal
         encounter={activeTacticalEncounter}

@@ -1,5 +1,3 @@
-import type { PaperDollSelection } from "./paperDoll";
-
 export type AttrKey = "str" | "dex" | "con" | "int" | "wis" | "cha";
 
 export type EquipSlot = "mainhand" | "offhand" | "armor" | "head" | "trinket";
@@ -9,56 +7,9 @@ export type ProviderPresetId = "offline" | "nvidia" | "openrouter" | "custom";
 export type AtlasNodeVisibility =
   | "discovered"
   | "rumored"
-  | "charted"
-  | "explored"
   | "locked"
   | "hidden"
   | "director-only";
-
-export type AtlasRevealLevel = "rumored" | "charted" | "explored";
-
-export type WorldPace = "slow" | "standard" | "chaotic";
-
-export type PoiStatus =
-  | "intact"
-  | "ruined"
-  | "burned_ruins"
-  | "plagued"
-  | "occupied"
-  | "flooded"
-  | "abandoned"
-  | (string & {});
-
-export interface PoiSignificance {
-  score: number;
-  band: "minor" | "standard" | "major";
-}
-
-export interface AtlasRevealRecord {
-  id: string;
-  targetId: string;
-  level: AtlasRevealLevel;
-  previousLevel: AtlasRevealLevel | null;
-  changed: boolean;
-  radiusTiles: number;
-  revealedRoads: string[];
-  reason: string;
-  journaledAt: string;
-  coordinates?: { x: number; y: number };
-  labelOverride?: string;
-}
-
-export interface WorldEvent {
-  id: string;
-  type?: string;
-  severity?: "minor" | "major";
-  poiId?: string;
-  status?: PoiStatus;
-  occurredAt?: number;
-  at?: string;
-  reason?: string;
-  reveal?: string;
-}
 
 export type AtlasNodeKind =
   | "city"
@@ -95,20 +46,7 @@ export type TileKind =
   | "dock"
   | "shrine"
   | "bush"
-  | "exit"
-  | "dirt"
-  | "cobble"
-  | "wood_floor"
-  | "ash"
-  | "broken_wall"
-  | "rubble"
-  | "bar_counter"
-  | "stool"
-  | "mug"
-  | "barrel"
-  | "bed"
-  | "fireplace"
-  | "rug";
+  | "exit";
 
 export interface SkillEntry {
   name: string;
@@ -153,7 +91,88 @@ export interface Protagonist {
   level: number;
   xp: number;
   portraitAssetId?: string | null;
-  paperDoll: PaperDollSelection;
+}
+
+export type MapMode = "ai-designed" | "seeded" | "custom";
+
+export type ContinentTerrain =
+  | "water"
+  | "grass"
+  | "sand"
+  | "stone"
+  | "snow"
+  | "dirt"
+  | "autumn";
+
+export type LandmarkStampKind =
+  | "castle"
+  | "igloo"
+  | "trees"
+  | "crystals"
+  | "mushrooms";
+
+export interface ContinentLandmark {
+  x: number;
+  y: number;
+  kind: LandmarkStampKind;
+  variant?: number;
+}
+
+export interface ContinentGridData {
+  width: number;
+  height: number;
+  terrain: ContinentTerrain[][];
+  roads: boolean[][];
+  landmarks: ContinentLandmark[];
+  terrainLocked?: boolean;
+}
+
+export interface WorldGeographyBiomeZone {
+  id: string;
+  biome: Exclude<ContinentTerrain, "water">;
+  centerX: number; // normalized 0..1
+  centerY: number; // normalized 0..1
+  radiusX: number; // normalized 0.1..0.7
+  radiusY: number; // normalized 0.1..0.7
+  weight?: number;
+}
+
+export interface WorldGeographyMountainRange {
+  name: string;
+  fromX: number; // normalized 0..1
+  fromY: number;
+  toX: number;
+  toY: number;
+  width: number; // 1..3 cells
+  snowCapped?: boolean;
+}
+
+export interface WorldGeographyRoadSpec {
+  fromPoiId: string;
+  toPoiId: string;
+  name: string;
+  danger?: "low" | "moderate" | "high";
+}
+
+export interface WorldGeographyPoiSpec {
+  id: string;
+  name: string;
+  kind: AtlasNodeKind;
+  visibility?: AtlasNodeVisibility;
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
+  summary: string;
+  services?: string[];
+  landmark?: LandmarkStampKind;
+  isStartingHub?: boolean;
+}
+
+export interface WorldGeographySpec {
+  coastlineProfile: "harbor-bay" | "continent" | "archipelago" | "peninsula" | "inland";
+  biomeZones: WorldGeographyBiomeZone[];
+  mountainRanges: WorldGeographyMountainRange[];
+  roads: WorldGeographyRoadSpec[];
+  pois: WorldGeographyPoiSpec[];
 }
 
 export interface AtlasNode {
@@ -168,12 +187,7 @@ export interface AtlasNode {
   summary: string;
   services: string[];
   loreIds: string[];
-  status?: PoiStatus;
   hydrated?: boolean;
-  mapVersion?: number;
-  significance?: PoiSignificance;
-  travelMinutes?: Record<string, number>;
-  labelOverride?: string;
 }
 
 export interface RouteEventSpec {
@@ -424,11 +438,11 @@ export interface WorldDefinition {
   lore: LoreEntry[];
   npcTemplates: NpcRecord[];
   questTemplates: QuestRecord[];
-  worldPace?: WorldPace;
-  stepsPerHour?: number;
-  maxMajorEventsPerWeek?: number;
-  worldEvents?: WorldEvent[];
   customBackgroundAssetId?: string | null;
+  mapMode?: MapMode;
+  worldSeed?: string;
+  geographySpec?: WorldGeographySpec;
+  continentGrid?: ContinentGridData;
 }
 
 export interface CheckSpec {
@@ -494,9 +508,6 @@ export interface SaveProgress {
   flags: Record<string, string | number | boolean>;
   recap: string;
   pendingCheck: PendingCheckState | null;
-  atlasReveals?: Record<string, AtlasRevealRecord>;
-  revealJournal?: AtlasRevealRecord[];
-  worldEvents?: WorldEvent[];
   createdAt: number;
   updatedAt: number;
 }
@@ -633,6 +644,8 @@ export interface ArchitectDraft {
   id: string;
   updatedAt: number;
   activeStage: number;
+  mapMode?: MapMode;
+  worldSeed?: string;
   seed: {
     title: string;
     place: string;
@@ -641,13 +654,12 @@ export interface ArchitectDraft {
     scale: "compact" | "regional" | "expansive";
     themes: string;
     mapStyle: "coastal" | "woodland" | "stonework";
-    worldPace?: WorldPace;
-    stepsPerHour?: number;
-    maxMajorEventsPerWeek?: number;
     protagonist: Protagonist;
     attributes: Record<AttrKey, number>;
     skills: SkillEntry[];
   };
+  geographySpec?: WorldGeographySpec | null;
+  customContinent?: ContinentGridData | null;
   bible: {
     setting: string;
     factions: string[];

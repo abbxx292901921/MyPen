@@ -1,4 +1,5 @@
 import { GENERATOR_VERSION } from "./config";
+import { deriveContinentFromWorld } from "./continentGen";
 import type { WorldDefinition } from "./types";
 
 export const DEMO_OPENING = `The Brass Kettle keeps its own weather. Steam curls under the low ceiling, rain taps the windows in a code nobody has bothered to crack, and the clocks on every wall disagree by minutes. Ren has been in Marrow Bay for six hours. The letter has been warm for five of them.
@@ -6,7 +7,7 @@ export const DEMO_OPENING = `The Brass Kettle keeps its own weather. Steam curls
 At the back table, a woman with silver at her temples is taking apart a pocket watch. She has not looked up. The bell over the door has not rung. Outside, someone is standing very still in the rain.`;
 
 export function createHollowHourWorld(): WorldDefinition {
-  return {
+  const world: WorldDefinition = {
     id: "the-hollow-hour",
     version: 1,
     title: "The Hollow Hour",
@@ -16,10 +17,7 @@ export function createHollowHourWorld(): WorldDefinition {
     tone: "literary mystery, warm noir, quiet dread, dry wit",
     generatorVersion: GENERATOR_VERSION,
     seed: 1847,
-    worldPace: "standard",
-    stepsPerHour: 6,
-    maxMajorEventsPerWeek: 2,
-    worldEvents: [],
+    mapMode: "ai-designed",
     director: {
       name: "Aurora",
       title: "World Director",
@@ -38,14 +36,11 @@ export function createHollowHourWorld(): WorldDefinition {
         x: 240,
         y: 340,
         visibility: "discovered",
+        hydrated: true,
         summary:
           "A salt-stained harbor town built on terraced seawalls. Its clockmakers keep different hours on purpose.",
         services: ["Inn & Tea", "Clockwork Repair", "Harbor Ferry"],
         loreIds: ["lore-marrow-bay", "lore-brass-kettle", "lore-mara-voss"],
-        status: "intact",
-        hydrated: true,
-        mapVersion: 0,
-        significance: { score: 90, band: "major" },
       },
       {
         id: "saltwatch-landing",
@@ -56,14 +51,11 @@ export function createHollowHourWorld(): WorldDefinition {
         x: 610,
         y: 190,
         visibility: "discovered",
+        hydrated: true,
         summary:
           "Evaporation pans, fog horns, and a stone customs quay where couriers trade sealed pouches before high tide.",
         services: ["Salt Exchange", "Signal Lanterns", "Packet Boats"],
         loreIds: ["lore-saltwatch-guild", "lore-old-sluice-road"],
-        status: "intact",
-        hydrated: false,
-        mapVersion: 0,
-        significance: { score: 64, band: "standard" },
       },
       {
         id: "glassfen-crossing",
@@ -74,14 +66,11 @@ export function createHollowHourWorld(): WorldDefinition {
         x: 740,
         y: 455,
         visibility: "rumored",
+        hydrated: true,
         summary:
           "A reed-girt tollhouse and timber bridge spanning the black water of the Glassfen.",
         services: ["Fen Lantern Inn", "Reed Skiffs"],
         loreIds: ["lore-tidewater-causeway", "lore-sealed-letter"],
-        status: "intact",
-        hydrated: false,
-        mapVersion: 0,
-        significance: { score: 48, band: "standard" },
       },
       {
         id: "bell-vault",
@@ -92,14 +81,11 @@ export function createHollowHourWorld(): WorldDefinition {
         x: 155,
         y: 500,
         visibility: "director-only",
+        hydrated: true,
         summary:
           "A sunken tidal chamber under Marrow Bay's outer breakwater, accessible only at dead low water with a moth-bowed key.",
         services: [],
         loreIds: ["lore-drowned-belfry"],
-        status: "intact",
-        hydrated: false,
-        mapVersion: 0,
-        significance: { score: 76, band: "major" },
       },
     ],
     routes: [
@@ -991,4 +977,6 @@ export function createHollowHourWorld(): WorldDefinition {
       },
     ],
   };
+  world.continentGrid = deriveContinentFromWorld(world);
+  return world;
 }
