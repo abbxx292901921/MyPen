@@ -4,16 +4,24 @@ import {
   ATLAS_VIEWBOX,
   buildAtlasCartographyLayout,
   getAtlasPalette,
-  pointOnRouteCurve,
+  pointOnRoutePolyline,
+  type AtlasParticle,
+  type AtlasSeaCreature,
   type CartographicNode,
   type CartographicRoute,
 } from "../engine/atlasCartography";
 import {
   CONTINENT_CELL_H,
   CONTINENT_CELL_W,
+  CONTINENT_HEIGHT,
+  CONTINENT_WIDTH,
   deriveContinentFromWorld,
 } from "../engine/continentGen";
 import {
+  drawContinentTerrainSpec,
+  getMapPackRect,
+  MAP_PIN_TILES,
+  MAP_RIPPLE_TILE_ID,
   pickContinentLandmarkTile,
   pickContinentRoadTile,
   pickContinentTerrainTile,
@@ -46,27 +54,22 @@ interface RegionalAtlasCanvasProps {
   questTargetNodeIds: Set<string>;
   journey: JourneyState | null;
   directorOverlay: boolean;
-  editPinsMode: boolean;
   sandboxMode?: boolean;
   reduceMotion: boolean;
   theme?: "ink" | "paper";
   bgImageUrl: string | null;
-  dragPos: { nodeId: string; x: number; y: number } | null;
   svgRef: React.RefObject<SVGSVGElement | null>;
   onSelectNode: (nodeId: string) => void;
   onSelectRoute: (routeId: string) => void;
-  onStartPinDrag: (node: AtlasNode) => void;
   onSandboxCellClick?: (gx: number, gy: number, atlasX: number, atlasY: number) => void;
-  onPointerMove: (e: React.PointerEvent<SVGSVGElement>) => void;
-  onPointerUpOrLeave: () => void;
 }
 
 function computeViewBox(
   zoomLevel: "fit" | "focus",
-  editPinsMode: boolean,
+  sandboxMode: boolean,
   focusCoords: { x: number; y: number } | null,
 ): { x: number; y: number; w: number; h: number } {
-  if (zoomLevel === "fit" || editPinsMode || !focusCoords) {
+  if (zoomLevel === "fit" || sandboxMode || !focusCoords) {
     return { x: 0, y: 0, w: ATLAS_VIEWBOX.width, h: ATLAS_VIEWBOX.height };
   }
   const w = 625;
@@ -82,6 +85,67 @@ function computeViewBox(
   return { x, y, w, h };
 }
 
+function drawSeaCreatureStamp(
+  ctx: CanvasRenderingContext2D,
+  creature: AtlasSeaCreature,
+  palette: ReturnType<typeof getAtlasPalette>,
+): void {
+  ctx.save();
+  ctx.translate(creature.x, creature.y);
+  ctx.scale(creature.scale, creature.scale);
+  ctx.strokeStyle = palette.bathymetry;
+  ctx.fillStyle = palette.shallows;
+  ctx.lineWidth = 1.8;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.globalAlpha = 0.72;
+
+  if (creature.kind === "sea-serpent") {
+    // Three arched serpentine coils + crested head emerging from deep water
+    ctx.beginPath();
+    ctx.moveTo(-26, 6);
+    ctx.quadraticCurveTo(-18, -10, -10, 6);
+    ctx.quadraticCurveTo(-2, -12, 6, 6);
+    ctx.quadraticCurveTo(14, -9, 22, 4);
+    ctx.lineTo(29, -4);
+    ctx.lineTo(24, -1);
+    ctx.stroke();
+
+    // Subtle crest fin + eye speck
+    ctx.beginPath();
+    ctx.arc(24, -4, 1.4, 0, Math.PI * 2);
+    ctx.fillStyle = palette.brass;
+    ctx.fill();
+
+    // Water disturbance wake
+    ctx.beginPath();
+    ctx.moveTo(-28, 9);
+    ctx.lineTo(26, 9);
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+  } else {
+    // Kraken mantle + radiating curled tentacles
+    ctx.beginPath();
+    ctx.ellipse(0, -6, 7, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    const tentacles = [
+      "M -5 2 Q -14 10 -20 3",
+      "M -3 3 Q -9 14 -13 11",
+      "M 3 3 Q 9 14 13 11",
+      "M 5 2 Q 14 10 20 3",
+    ];
+    for (const d of tentacles) {
+      const p = new Path2D(d);
+      ctx.stroke(p);
+    }
+  }
+
+  ctx.restore();
+}
+
 export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
   world,
   visibleNodes,
@@ -92,25 +156,21 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
   questTargetNodeIds,
   journey,
   directorOverlay,
-  editPinsMode,
   sandboxMode = false,
   reduceMotion,
   theme = "ink",
   bgImageUrl,
-  dragPos,
   svgRef,
   onSelectNode,
   onSelectRoute,
-  onStartPinDrag,
   onSandboxCellClick,
-  onPointerMove,
-  onPointerUpOrLeave,
 }) => {
   const uid = useId().replace(/:/g, "");
   const [zoomMode, setZoomMode] = useState<"fit" | "focus">("fit");
   const [showLegend, setShowLegend] = useState(true);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const continentCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const particleElsRef = useRef<Record<string, SVGGElement | null>>({});
   const assets = useKenneyAssets();
 
   const palette = useMemo(() => getAtlasPalette(theme), [theme]);
@@ -128,9 +188,8 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
         currentNodeId,
         journey,
         directorOverlay,
-        dragPos,
       }),
-    [world, visibleNodes, discoveredIds, currentNodeId, journey, directorOverlay, dragPos],
+    [world, visibleNodes, discoveredIds, currentNodeId, journey, directorOverlay],
   );
 
   const focusCoords = useMemo(() => {
@@ -146,10 +205,12 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
   }, [layout.nodes, layout.routes, selectedNodeId, selectedRouteId]);
 
   const activeBox = useMemo(
-    () => computeViewBox(zoomMode, editPinsMode || sandboxMode, focusCoords),
-    [zoomMode, editPinsMode, sandboxMode, focusCoords],
+    () => computeViewBox(zoomMode, sandboxMode, focusCoords),
+    [zoomMode, sandboxMode, focusCoords],
   );
 
+  // Render Kenney mapPack_spritesheet.png terrain, transitions, roads, landmarks,
+  // sparse ocean ripples, mythic sea creatures, and Kenney pin markers at native 1600x1024
   useEffect(() => {
     const canvas = continentCanvasRef.current;
     if (!canvas) return;
@@ -163,7 +224,9 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
     ctx.save();
     ctx.scale(canvas.width / activeBox.w, canvas.height / activeBox.h);
     ctx.translate(-activeBox.x, -activeBox.y);
-    ctx.imageSmoothingEnabled = false;
+    ctx.imageSmoothingEnabled = true;
+
+    const rippleRect = getMapPackRect(MAP_RIPPLE_TILE_ID);
 
     for (let gy = 0; gy < continentGrid.height; gy += 1) {
       for (let gx = 0; gx < continentGrid.width; gx += 1) {
@@ -173,30 +236,37 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
 
         if (mapAtlas) {
           const tSpec = pickContinentTerrainTile(continentGrid.terrain, gx, gy);
-          if (tSpec.underRect) {
-            ctx.drawImage(
-              mapAtlas,
-              tSpec.underRect.x,
-              tSpec.underRect.y,
-              tSpec.underRect.w,
-              tSpec.underRect.h,
-              dx,
-              dy,
-              CONTINENT_CELL_W,
-              CONTINENT_CELL_H,
-            );
-          }
-          ctx.drawImage(
+          drawContinentTerrainSpec(
+            ctx,
             mapAtlas,
-            tSpec.rect.x,
-            tSpec.rect.y,
-            tSpec.rect.w,
-            tSpec.rect.h,
+            tSpec,
             dx,
             dy,
             CONTINENT_CELL_W,
             CONTINENT_CELL_H,
           );
+
+          // Sparse water ripples in deep sea tiles (no noisy wave ticks everywhere)
+          if (
+            cell === "water" &&
+            tSpec.tileId !== 187 &&
+            ((gx * 17 + gy * 31) % 19 === 0)
+          ) {
+            ctx.save();
+            ctx.globalAlpha = 0.55;
+            ctx.drawImage(
+              mapAtlas,
+              rippleRect.x,
+              rippleRect.y,
+              rippleRect.w,
+              rippleRect.h,
+              dx,
+              dy,
+              CONTINENT_CELL_W,
+              CONTINENT_CELL_H,
+            );
+            ctx.restore();
+          }
 
           const roadSpec = pickContinentRoadTile(continentGrid.roads, gx, gy);
           if (roadSpec) {
@@ -223,6 +293,7 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
       }
     }
 
+    // Kenney landmarks & roguelite tree stamps
     for (const lm of continentGrid.landmarks) {
       const dx = lm.x * CONTINENT_CELL_W;
       const dy = lm.y * CONTINENT_CELL_H;
@@ -245,9 +316,34 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
       }
     }
 
+    // Sparse mythic sea monsters in deep ocean cells
+    for (const creature of layout.seaCreatures) {
+      drawSeaCreatureStamp(ctx, creature, palette);
+    }
+
+    // Kenney map pack POI pin stamps centered cleanly at each static node position
+    if (mapAtlas) {
+      for (const cn of layout.nodes) {
+        const pinTileId = MAP_PIN_TILES[cn.pinColor] ?? MAP_PIN_TILES.green;
+        const pRect = getMapPackRect(pinTileId);
+        const drawSize = cn.tier === "capital" ? 30 : 25;
+        ctx.drawImage(
+          mapAtlas,
+          pRect.x,
+          pRect.y,
+          pRect.w,
+          pRect.h,
+          cn.x - drawSize / 2,
+          cn.y - drawSize / 2,
+          drawSize,
+          drawSize,
+        );
+      }
+    }
+
     // Subtle cartographic grid lines when sandbox painting is active
     if (sandboxMode) {
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
       ctx.lineWidth = 1;
       for (let gx = 0; gx <= continentGrid.width; gx += 1) {
         ctx.beginPath();
@@ -264,7 +360,58 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
     }
 
     ctx.restore();
-  }, [continentGrid, activeBox, assets.sheets.mapAtlas, palette, sandboxMode]);
+  }, [
+    continentGrid,
+    activeBox,
+    assets.sheets.mapAtlas,
+    palette,
+    sandboxMode,
+    layout.seaCreatures,
+    layout.nodes,
+  ]);
+
+  // Lightweight atmospheric particle drift (smoke/fog/embers/clouds) via direct SVG transform
+  useEffect(() => {
+    const resetPositions = () => {
+      for (const p of layout.particles) {
+        const el = particleElsRef.current[p.id];
+        if (el) {
+          el.setAttribute("transform", `translate(${p.x}, ${p.y})`);
+        }
+      }
+    };
+
+    resetPositions();
+    if (reduceMotion || layout.particles.length === 0) return;
+
+    let rafId = 0;
+    const startMs = performance.now();
+    const tick = (now: number) => {
+      const dt = (now - startMs) / 1000;
+      for (const p of layout.particles) {
+        const el = particleElsRef.current[p.id];
+        if (!el) continue;
+        if (p.kind === "smoke" || p.kind === "ember") {
+          const cycle = (dt * 0.45) % 1;
+          const px = p.x + p.vx * cycle * 3.5;
+          const py = p.y + p.vy * cycle * 4.5;
+          el.setAttribute("transform", `translate(${px.toFixed(1)}, ${py.toFixed(1)})`);
+          el.setAttribute("opacity", String((p.alpha * (1 - cycle * 0.65)).toFixed(2)));
+        } else {
+          const spanW = ATLAS_VIEWBOX.width - 60;
+          const rawX = p.x + p.vx * dt;
+          const px = 30 + (((rawX - 30) % spanW) + spanW) % spanW;
+          const py = Math.max(40, Math.min(600, p.y + Math.sin(dt * 0.6 + p.x) * 4));
+          el.setAttribute("transform", `translate(${px.toFixed(1)}, ${py.toFixed(1)})`);
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [layout.particles, reduceMotion]);
 
   const handleKeyActivate = (
     e: React.KeyboardEvent,
@@ -289,13 +436,13 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={editPinsMode}
+            disabled={sandboxMode}
             onClick={() => setZoomMode((z) => (z === "fit" ? "focus" : "fit"))}
-            aria-pressed={zoomMode === "focus" && !editPinsMode}
+            aria-pressed={zoomMode === "focus" && !sandboxMode}
             data-testid="atlas-zoom-toggle"
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--line)] bg-[var(--panel)] text-[11px] text-[var(--ink-dim)] hover:text-[var(--ink)] hover:border-[var(--brass)] disabled:opacity-45 whitespace-nowrap"
           >
-            {zoomMode === "focus" && !editPinsMode ? (
+            {zoomMode === "focus" && !sandboxMode ? (
               <>
                 <Maximize2 className="w-3.5 h-3.5 text-[var(--brass)]" aria-hidden="true" />
                 <span>Fit Chart</span>
@@ -325,28 +472,25 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
         </div>
       </div>
 
-      {/* Main Canvas + SVG Cartography Frame */}
+      {/* Main Kenney 1600x1024 Smoothed Canvas + Lightweight Vector Overlay */}
       <div
         className="relative rounded-xl border border-[var(--line)] overflow-hidden"
         style={{ backgroundColor: palette.seaDeep }}
       >
         <canvas
           ref={continentCanvasRef}
-          width={ATLAS_VIEWBOX.width}
-          height={ATLAS_VIEWBOX.height}
+          width={CONTINENT_WIDTH * 64}
+          height={CONTINENT_HEIGHT * 64}
           data-testid="continent-canvas"
           data-kenney-ready={assets.sheets.mapAtlas ? "true" : "false"}
-          className="absolute inset-0 w-full h-full pointer-events-none block pixel-canvas"
+          className="absolute inset-0 w-full h-full pointer-events-none block"
         />
         <svg
           ref={svgRef}
           viewBox={`${activeBox.x} ${activeBox.y} ${activeBox.w} ${activeBox.h}`}
           data-testid="regional-atlas-svg"
           data-theme-mode={theme}
-          data-zoom-mode={editPinsMode || sandboxMode ? "fit" : zoomMode}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUpOrLeave}
-          onPointerLeave={onPointerUpOrLeave}
+          data-zoom-mode={sandboxMode ? "fit" : zoomMode}
           onClick={(e) => {
             if (!sandboxMode || !onSandboxCellClick || !svgRef.current) return;
             const rect = svgRef.current.getBoundingClientRect();
@@ -370,13 +514,6 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
           aria-label={`Regional Atlas of ${world.title}`}
         >
           <defs>
-            {/* Sea gradient */}
-            <radialGradient id={`${uid}-sea-grad`} cx="45%" cy="55%" r="72%">
-              <stop offset="0%" stopColor={palette.shallows} />
-              <stop offset="55%" stopColor={palette.seaMid} />
-              <stop offset="100%" stopColor={palette.seaDeep} />
-            </radialGradient>
-
             {/* Subtle surveyor graticule */}
             <pattern
               id={`${uid}-graticule`}
@@ -398,125 +535,13 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
               />
             </pattern>
 
-            {/* Fine diagonal shore / unmapped hatching */}
-            <pattern
-              id={`${uid}-fog-hatch`}
-              width="12"
-              height="12"
-              patternUnits="userSpaceOnUse"
-              patternTransform="rotate(32)"
-            >
-              <line
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="12"
-                stroke={palette.fogStroke}
-                strokeWidth="1.2"
-              />
-            </pattern>
-
-            {/* Subtle coastal stipple pattern for landmass texture */}
-            <pattern
-              id={`${uid}-land-stipple`}
-              width="28"
-              height="28"
-              patternUnits="userSpaceOnUse"
-            >
-              <circle cx="5" cy="7" r="0.8" fill={palette.hatching} />
-              <circle cx="19" cy="14" r="0.7" fill={palette.hatching} />
-              <circle cx="11" cy="23" r="0.8" fill={palette.hatching} />
-            </pattern>
-
-            {/* Soft radial shroud for rumored / uncharted areas */}
-            <radialGradient id={`${uid}-fog-veil`} cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor={palette.fogFill} stopOpacity="0.88" />
-              <stop offset="68%" stopColor={palette.fogFill} stopOpacity="0.45" />
-              <stop offset="100%" stopColor={palette.fogFill} stopOpacity="0" />
-            </radialGradient>
-
-            {/* Inner chart clip for landmass & skin */}
             <clipPath id={`${uid}-chart-clip`}>
               <rect x="14" y="14" width="972" height="612" rx="6" />
             </clipPath>
           </defs>
 
-          {/* 1. Open Sea & Graticule */}
-          <rect
-            width="1000"
-            height="640"
-            fill={assets.sheets.mapAtlas ? "none" : `url(#${uid}-sea-grad)`}
-            pointerEvents="none"
-          />
-
           <g clipPath={`url(#${uid}-chart-clip)`}>
-            <g pointerEvents="none">
-            {/* Bathymetry tidal contour rings */}
-            {layout.bathymetryPaths.map((d, idx) => (
-              <path
-                key={`bath-${idx}`}
-                d={d}
-                fill={palette.shallows}
-                fillOpacity={assets.sheets.mapAtlas ? 0.1 : 0.48}
-                stroke={palette.bathymetry}
-                strokeWidth="1.5"
-                strokeDasharray="6 6"
-                opacity={assets.sheets.mapAtlas ? 0.45 : 1}
-              />
-            ))}
-
-            {/* Quiet sea wave ticks */}
-            {layout.waves.map((w, idx) => (
-              <g
-                key={`wave-${idx}`}
-                transform={`translate(${w.x}, ${w.y})`}
-                stroke={palette.bathymetry}
-                strokeWidth="1.4"
-                fill="none"
-                strokeLinecap="round"
-              >
-                <path
-                  d={`M 0 0 Q ${w.width * 0.25} -4 ${w.width * 0.5} 0 T ${w.width} 0`}
-                />
-                <path
-                  d={`M 6 6 Q ${w.width * 0.3} 2 ${w.width * 0.55} 6`}
-                  opacity="0.7"
-                />
-              </g>
-            ))}
-
-            {/* 2. Landmasses with double coastal ink contour */}
-            {layout.landPaths.map((d, idx) => (
-              <g key={`land-${idx}`}>
-                {/* Outer coastal halo */}
-                <path
-                  d={d}
-                  fill="none"
-                  stroke={palette.bathymetry}
-                  strokeWidth="7"
-                  strokeLinejoin="round"
-                  opacity={assets.sheets.mapAtlas ? 0.35 : 1}
-                />
-                {/* Main land surface */}
-                <path
-                  d={d}
-                  fill={palette.landFill}
-                  fillOpacity={assets.sheets.mapAtlas ? 0.14 : 0.88}
-                  stroke={palette.landShoreStroke}
-                  strokeWidth="2.4"
-                  strokeLinejoin="round"
-                  opacity={assets.sheets.mapAtlas ? 0.55 : 1}
-                />
-                {/* Quiet interior stipple */}
-                <path
-                  d={d}
-                  fill={`url(#${uid}-land-stipple)`}
-                  opacity={assets.sheets.mapAtlas ? 0.3 : 1}
-                />
-              </g>
-            ))}
-
-            {/* 3. Optional User Custom Atlas Skin */}
+            {/* Optional User Custom Atlas Skin */}
             {bgImageUrl && (
               <image
                 href={bgImageUrl}
@@ -525,149 +550,52 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
                 width="972"
                 height="612"
                 preserveAspectRatio="xMidYMid slice"
-                opacity="0.42"
+                opacity="0.38"
+                pointerEvents="none"
               />
             )}
 
-            {/* 4. Biome zones (coastal marsh / woodland) */}
-            {layout.biomePatches.map((patch, idx) => (
-              <path
-                key={`biome-${idx}`}
-                d={patch.d}
-                fill={
-                  patch.biome === "marsh" ? palette.marshFill : palette.woodFill
-                }
-                stroke={palette.hatching}
-                strokeWidth="1"
-                strokeDasharray="3 4"
-              />
-            ))}
+            {/* Subtle surveyor graticule across chart */}
+            <rect
+              width="1000"
+              height="640"
+              fill={`url(#${uid}-graticule)`}
+              pointerEvents="none"
+            />
 
-            {/* Harbor breakwater masonry arc */}
-            {layout.breakwaterPath && (
-              <path
-                d={layout.breakwaterPath}
-                fill="none"
-                stroke={palette.landShoreStroke}
-                strokeWidth="5"
-                strokeDasharray="10 3"
-                strokeLinecap="round"
-              />
-            )}
-
-            {/* Evaporation salt pans near Saltwatch Landing */}
-            {layout.saltPanGrid.length > 0 && (
-              <g stroke={palette.bathymetry} strokeWidth="1" fill={palette.shallows} fillOpacity="0.45">
-                {layout.saltPanGrid.map((pan, idx) => (
-                  <rect
-                    key={`pan-${idx}`}
-                    x={pan.x}
-                    y={pan.y}
-                    width={pan.w}
-                    height={pan.h}
-                    rx="2"
-                  />
-                ))}
-              </g>
-            )}
-
-            {/* Survey graticule across chart */}
-            <rect width="1000" height="640" fill={`url(#${uid}-graticule)`} />
-
-            {/* 5. Hand-drawn Terrain Sketches (ridges, pines, marsh reeds) */}
-            {layout.ridges.map((r, idx) => (
-              <g
-                key={`ridge-${idx}`}
-                transform={`translate(${r.x}, ${r.y}) scale(${r.scale})`}
-                stroke={palette.inkMuted}
-                strokeWidth="1.4"
-                fill="none"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                opacity="0.65"
-              >
-                <path d="M -18 8 L -3 -9 L 14 8" />
-                <path d="M -3 -9 L 2 0 L -2 8" strokeWidth="1" opacity="0.7" />
-              </g>
-            ))}
-
-            {layout.trees.map((t, idx) => (
-              <g
-                key={`tree-${idx}`}
-                transform={`translate(${t.x}, ${t.y}) scale(${t.scale})`}
-                stroke={palette.teal}
-                strokeWidth="1.2"
-                fill={palette.woodFill}
-                opacity="0.78"
-              >
-                <path d="M 0 -11 L -7 2 H 7 Z" />
-                <path d="M 0 -5 L -8 7 H 8 Z" />
-                <line x1="0" y1="7" x2="0" y2="11" stroke={palette.inkMuted} />
-              </g>
-            ))}
-
-            {layout.reeds.map((rd, idx) => (
-              <g
-                key={`reed-${idx}`}
-                transform={`translate(${rd.x}, ${rd.y})`}
-                stroke={palette.teal}
-                strokeWidth="1.3"
-                fill="none"
-                strokeLinecap="round"
-                opacity="0.7"
-              >
-                <path d="M -5 5 Q -6 -4 -9 -8" />
-                <path d="M 0 6 L 0 -9" />
-                <path d="M 5 5 Q 7 -3 10 -7" />
-              </g>
-            ))}
-
-            {/* 6. Fog / Unmapped Veils */}
-            {layout.fogSectors.map((fog, idx) => (
-              <g key={`fog-${idx}`} pointerEvents="none">
-                <circle
-                  cx={fog.x}
-                  cy={fog.y}
-                  r={fog.r}
-                  fill={`url(#${uid}-fog-veil)`}
-                />
-                <circle
-                  cx={fog.x}
-                  cy={fog.y}
-                  r={fog.r * 0.78}
-                  fill={`url(#${uid}-fog-hatch)`}
-                  opacity="0.52"
-                />
-                <circle
-                  cx={fog.x}
-                  cy={fog.y}
-                  r={fog.r * 0.78}
-                  fill="none"
-                  stroke={palette.fogStroke}
-                  strokeWidth="1.2"
-                  strokeDasharray="4 6"
-                />
-                {fog.label && (
-                  <text
-                    x={fog.x}
-                    y={fog.y + 4}
-                    textAnchor="middle"
-                    fill={palette.inkMuted}
-                    fontSize="12"
-                    fontStyle="italic"
-                    fontFamily="Georgia, serif"
-                    paintOrder="stroke"
-                    stroke={palette.halo}
-                    strokeWidth="4"
-                  >
-                    {fog.label}
-                  </text>
-                )}
-              </g>
-            ))}
+            {/* Atmospheric drifting particles (mist, cloud shadows, hearth smoke/embers) */}
+            <g data-testid="atlas-particles" pointerEvents="none">
+              {layout.particles.map((p: AtlasParticle) => (
+                <g
+                  key={p.id}
+                  ref={(el) => {
+                    particleElsRef.current[p.id] = el;
+                  }}
+                  transform={`translate(${p.x}, ${p.y})`}
+                  opacity={p.alpha}
+                >
+                  {p.kind === "cloud" ? (
+                    <ellipse
+                      rx={p.radius}
+                      ry={p.radius * 0.48}
+                      fill={palette.halo}
+                    />
+                  ) : p.kind === "ember" ? (
+                    <circle r={p.radius} fill={palette.brass} />
+                  ) : p.kind === "smoke" ? (
+                    <circle r={p.radius} fill={palette.inkDim} />
+                  ) : (
+                    <ellipse
+                      rx={p.radius * 1.3}
+                      ry={p.radius * 0.45}
+                      fill={palette.paperAccent}
+                    />
+                  )}
+                </g>
+              ))}
             </g>
 
-            {/* 7. Routes Layer */}
+            {/* Routes Layer */}
             <g style={{ pointerEvents: sandboxMode ? "none" : "auto" }}>
               {layout.routes.map((cr) => (
                 <AtlasRouteShape
@@ -688,7 +616,7 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
               ))}
             </g>
 
-            {/* 8. Settlements / Landmarks / Dungeons Layer */}
+            {/* Static POI Pins (non-draggable) & de-overlapped labels */}
             {layout.nodes.map((cn) => {
               const isSelected =
                 selectedNodeId === cn.node.id && !selectedRouteId;
@@ -698,13 +626,12 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
                 <AtlasNodeShape
                   key={cn.node.id}
                   cn={cn}
+                  hasKenneyAtlas={Boolean(assets.sheets.mapAtlas)}
                   palette={palette}
                   isSelected={isSelected}
                   isQuestTarget={isQuestTarget}
                   isHovered={isHovered}
-                  editPinsMode={editPinsMode}
                   reduceMotion={reduceMotion}
-                  onPointerDown={() => onStartPinDrag(cn.node)}
                   onSelect={() => onSelectNode(cn.node.id)}
                   onKeyDown={(e) =>
                     handleKeyActivate(e, () => onSelectNode(cn.node.id))
@@ -717,45 +644,44 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
             })}
           </g>
 
-          {/* 9. Cartographic Double-Ruled Frame & Graduated Ticks */}
+          {/* Cartographic Double-Ruled Frame & Graduated Ticks */}
           <g pointerEvents="none">
-          <rect
-            x="10"
-            y="10"
-            width="980"
-            height="620"
-            rx="8"
-            fill="none"
-            stroke={palette.frameBorder}
-            strokeWidth="2"
-          />
-          <rect
-            x="16"
-            y="16"
-            width="968"
-            height="608"
-            rx="5"
-            fill="none"
-            stroke={palette.frameBorder}
-            strokeWidth="1"
-            opacity="0.7"
-          />
-          {/* Alternating scale ticks along top and bottom borders */}
-          {[140, 260, 380, 500, 620, 740, 860].map((tx) => (
-            <g key={`tick-x-${tx}`} stroke={palette.frameBorder} strokeWidth="1.2">
-              <line x1={tx} y1="10" x2={tx} y2="16" />
-              <line x1={tx} y1="624" x2={tx} y2="630" />
-            </g>
-          ))}
-          {[120, 220, 320, 420, 520].map((ty) => (
-            <g key={`tick-y-${ty}`} stroke={palette.frameBorder} strokeWidth="1.2">
-              <line x1="10" y1={ty} x2="16" y2={ty} />
-              <line x1="984" y1={ty} x2="990" y2={ty} />
-            </g>
-          ))}
+            <rect
+              x="10"
+              y="10"
+              width="980"
+              height="620"
+              rx="8"
+              fill="none"
+              stroke={palette.frameBorder}
+              strokeWidth="2"
+            />
+            <rect
+              x="16"
+              y="16"
+              width="968"
+              height="608"
+              rx="5"
+              fill="none"
+              stroke={palette.frameBorder}
+              strokeWidth="1"
+              opacity="0.7"
+            />
+            {[140, 260, 380, 500, 620, 740, 860].map((tx) => (
+              <g key={`tick-x-${tx}`} stroke={palette.frameBorder} strokeWidth="1.2">
+                <line x1={tx} y1="10" x2={tx} y2="16" />
+                <line x1={tx} y1="624" x2={tx} y2="630" />
+              </g>
+            ))}
+            {[120, 220, 320, 420, 520].map((ty) => (
+              <g key={`tick-y-${ty}`} stroke={palette.frameBorder} strokeWidth="1.2">
+                <line x1="10" y1={ty} x2="16" y2={ty} />
+                <line x1="984" y1={ty} x2="990" y2={ty} />
+              </g>
+            ))}
           </g>
 
-          {/* 10. Top-Left Title Cartouche */}
+          {/* Top-Left Title Cartouche */}
           <g transform="translate(30, 28)" pointerEvents="none">
             <rect
               x="0"
@@ -789,7 +715,7 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
             </text>
           </g>
 
-          {/* 11. Top-Right 4-Point Brass & Ink Compass Rose */}
+          {/* Top-Right 4-Point Brass & Ink Compass Rose */}
           <g
             transform="translate(936, 62)"
             pointerEvents="none"
@@ -809,9 +735,7 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
               strokeWidth="0.8"
               strokeDasharray="2 3"
             />
-            {/* North point (brass) */}
             <polygon points="0,-22 5,-4 -5,-4" fill={palette.brass} />
-            {/* South/East/West points */}
             <polygon points="0,22 4,4 -4,4" fill={palette.inkMuted} />
             <polygon points="22,0 4,4 4,-4" fill={palette.inkMuted} />
             <polygon points="-22,0 -4,4 -4,-4" fill={palette.inkMuted} />
@@ -829,7 +753,7 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
             </text>
           </g>
 
-          {/* 12. Bottom-Right League Scale Bar */}
+          {/* Bottom-Right League Scale Bar */}
           <g transform="translate(812, 588)" pointerEvents="none">
             <rect
               x="-8"
@@ -932,7 +856,7 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
         })}
       </div>
 
-      {/* Collapsible Cartographic Legend (unboxed editorial layout, zero static pills) */}
+      {/* Collapsible Cartographic Legend */}
       {showLegend && (
         <div
           data-testid="atlas-legend"
@@ -941,9 +865,9 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
           <span className="inline-flex items-center gap-1.5">
             <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
               <circle cx="7" cy="7" r="6" fill={palette.landInner} stroke={palette.brass} strokeWidth="1.5" />
-              <path d="M4 9 V5.5 L7 3.5 L10 5.5 V9 Z" fill="none" stroke={palette.ink} strokeWidth="1.1" />
+              <circle cx="7" cy="7" r="2.2" fill={palette.brass} />
             </svg>
-            <span>Town</span>
+            <span>Town / Capital</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
@@ -951,25 +875,6 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
               <circle cx="7" cy="7" r="2" fill={palette.ink} />
             </svg>
             <span>Settlement</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <svg width="20" height="10" viewBox="0 0 20 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="19" y2="5" stroke={palette.brass} strokeWidth="2.2" />
-            </svg>
-            <span>Known Road</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <svg width="20" height="10" viewBox="0 0 20 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="19" y2="5" stroke={palette.inkMuted} strokeWidth="2" strokeDasharray="4 3" />
-            </svg>
-            <span>Rumored Track</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <svg width="20" height="10" viewBox="0 0 20 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="19" y2="5" stroke={palette.teal} strokeWidth="3" />
-              <circle cx="10" cy="5" r="3" fill={palette.brass} />
-            </svg>
-            <span>Active Journey</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
@@ -983,12 +888,6 @@ export const RegionalAtlasCanvas: React.FC<RegionalAtlasCanvasProps> = ({
               <polygon points="7,1 8.8,5.2 13,7 8.8,8.8 7,13 5.2,8.8 1,7 5.2,5.2" fill={palette.brass} />
             </svg>
             <span>Quest Target</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-              <circle cx="7" cy="7" r="5.5" fill={palette.fogFill} stroke={palette.fogStroke} strokeDasharray="2 2" />
-            </svg>
-            <span>Uncharted / Secret</span>
           </span>
         </div>
       )}
@@ -1019,34 +918,11 @@ const AtlasRouteShape: React.FC<{
   onKeyDown,
   onHoverChange,
 }) => {
-  const isKnown = cr.status === "known";
   const isRumored = cr.status === "rumored";
   const isSecret = cr.status === "secret";
   const isActive = cr.status === "active";
 
-  const strokeColor = isActive
-    ? palette.teal
-    : isSelected
-      ? palette.brass
-      : isSecret
-        ? palette.rose
-        : isRumored
-          ? palette.inkMuted
-          : palette.inkDim;
-
-  const dashArray = isSecret
-    ? "3 6"
-    : isRumored
-      ? "7 6"
-      : cr.danger === "moderate"
-        ? "14 5"
-        : cr.danger === "high"
-          ? "6 4"
-          : undefined;
-
-  // Compute milestone bead points along the curve for active or known roads
-  const milestones = [0.25, 0.5, 0.75].map((t) => pointOnRouteCurve(cr, t));
-  const traveler = isActive ? pointOnRouteCurve(cr, cr.progressRatio) : null;
+  const traveler = isActive ? pointOnRoutePolyline(cr.waypoints, cr.progressRatio) : null;
 
   return (
     <g
@@ -1062,74 +938,38 @@ const AtlasRouteShape: React.FC<{
       className="cursor-pointer focus:outline-none"
       style={{
         transition: reduceMotion ? undefined : "opacity 160ms ease",
-        opacity: isHovered || isSelected || isActive ? 1 : 0.92,
+        opacity: isHovered || isSelected || isActive ? 1 : isRumored ? 0.85 : 0.96,
       }}
     >
-      {/* Generous invisible hit area for mouse & touch */}
+      {/* Wide transparent click target along autotiled road */}
       <path d={cr.pathD} fill="none" stroke="transparent" strokeWidth="32" />
       <rect
-        x={Math.min(cr.labelX, (cr.from.x + cr.to.x) / 2) - 70}
-        y={Math.min(cr.labelY, (cr.from.y + cr.to.y) / 2) - 20}
-        width="160"
-        height="48"
+        x={cr.labelX - 75}
+        y={cr.labelY - 18}
+        width="150"
+        height="34"
         rx="8"
         fill="transparent"
       />
 
-      {/* Road casing (outer dark border for visual clarity over terrain) */}
-      <path
-        d={cr.pathD}
-        fill="none"
-        stroke={palette.halo}
-        strokeWidth={isActive || isSelected ? 7.5 : 5.5}
-        strokeLinecap="round"
-        opacity={isRumored ? 0.45 : 0.85}
-      />
-
-      {/* Primary roadbed stroke */}
-      <path
-        d={cr.pathD}
-        fill="none"
-        stroke={strokeColor}
-        strokeWidth={isActive ? 4 : isSelected ? 3.5 : isKnown ? 2.6 : 2}
-        strokeDasharray={dashArray}
-        strokeLinecap="round"
-        opacity={isRumored ? 0.72 : 0.95}
-      />
-
-      {/* Active route milestone pips */}
-      {(isActive || isSelected) &&
-        milestones.map((pt, idx) => (
-          <circle
-            key={`ms-${idx}`}
-            cx={pt.x}
-            cy={pt.y}
-            r="2.4"
-            fill={palette.halo}
-            stroke={isActive ? palette.teal : palette.brass}
-            strokeWidth="1.2"
-          />
-        ))}
-
-      {/* Route Name — clean unboxed cartographic label with halo stroke */}
       <text
         x={cr.labelX}
         y={cr.labelY}
         textAnchor="middle"
         fill={
           isActive
-            ? palette.teal
+            ? "#fef08a"
             : isSelected
-              ? palette.brass
+              ? "#fde047"
               : isSecret
                 ? palette.rose
                 : isRumored
-                  ? palette.inkMuted
-                  : palette.inkDim
+                  ? palette.inkDim
+                  : palette.ink
         }
-        fontSize={isActive || isSelected ? 15 : 14}
+        fontSize={isActive || isSelected ? 14 : 13}
         fontStyle="italic"
-        fontWeight={isActive || isSelected ? 600 : 500}
+        fontWeight={isActive || isSelected ? 700 : 600}
         fontFamily="Georgia, serif"
         paintOrder="stroke"
         stroke={palette.halo}
@@ -1140,24 +980,23 @@ const AtlasRouteShape: React.FC<{
         {isRumored ? " ?" : ""}
       </text>
 
-      {/* Advancing Traveler Token */}
       {traveler && (
         <g transform={`translate(${traveler.x}, ${traveler.y})`}>
           <circle
             r="14"
-            fill={palette.teal}
+            fill="#22c55e"
             fillOpacity="0.22"
-            stroke={palette.teal}
-            strokeWidth="1.5"
+            stroke="#22c55e"
+            strokeWidth="1.6"
             strokeDasharray="3 2"
           />
           <circle
             r="8.5"
-            fill={palette.brass}
-            stroke={palette.halo}
-            strokeWidth="2"
+            fill="#facc15"
+            stroke="#0f172a"
+            strokeWidth="2.2"
           />
-          <circle r="3" fill={palette.halo} />
+          <circle r="3" fill="#0f172a" />
         </g>
       )}
     </g>
@@ -1165,30 +1004,28 @@ const AtlasRouteShape: React.FC<{
 };
 
 // ---------------------------------------------------------------------------
-// Node Shape Subcomponent (Tiered Settlements, Vaults, Outposts)
+// Static POI Pin Subcomponent (non-draggable)
 // ---------------------------------------------------------------------------
 
 const AtlasNodeShape: React.FC<{
   cn: CartographicNode;
+  hasKenneyAtlas: boolean;
   palette: ReturnType<typeof getAtlasPalette>;
   isSelected: boolean;
   isQuestTarget: boolean;
   isHovered: boolean;
-  editPinsMode: boolean;
   reduceMotion: boolean;
-  onPointerDown: () => void;
   onSelect: () => void;
   onKeyDown: (e: React.KeyboardEvent) => void;
   onHoverChange: (hover: boolean) => void;
 }> = ({
   cn,
+  hasKenneyAtlas,
   palette,
   isSelected,
   isQuestTarget,
   isHovered,
-  editPinsMode,
   reduceMotion,
-  onPointerDown,
   onSelect,
   onKeyDown,
   onHoverChange,
@@ -1223,7 +1060,6 @@ const AtlasNodeShape: React.FC<{
       aria-pressed={isSelected}
       data-testid={`atlas-node-${cn.node.id}`}
       transform={`translate(${cn.x}, ${cn.y})`}
-      onPointerDown={onPointerDown}
       onClick={(e) => {
         e.stopPropagation();
         onSelect();
@@ -1231,14 +1067,24 @@ const AtlasNodeShape: React.FC<{
       onKeyDown={onKeyDown}
       onMouseEnter={() => onHoverChange(true)}
       onMouseLeave={() => onHoverChange(false)}
-      className={
-        editPinsMode
-          ? "cursor-grab focus:outline-none"
-          : "cursor-pointer focus:outline-none"
-      }
+      className="cursor-pointer focus:outline-none"
     >
-      {/* Generous invisible hit circle */}
       <circle r="30" fill="transparent" />
+
+      {/* Leader line only when label was displaced to avoid collision */}
+      {cn.leaderLine && (
+        <line
+          x1={cn.leaderLine.x1 - cn.x}
+          y1={cn.leaderLine.y1 - cn.y}
+          x2={cn.leaderLine.x2 - cn.x}
+          y2={cn.leaderLine.y2 - cn.y}
+          stroke={palette.inkMuted}
+          strokeWidth="1"
+          strokeDasharray="2 2"
+          opacity="0.7"
+          pointerEvents="none"
+        />
+      )}
 
       <g
         style={{
@@ -1246,7 +1092,6 @@ const AtlasNodeShape: React.FC<{
           transition: reduceMotion ? undefined : "transform 160ms ease",
         }}
       >
-        {/* Outer Current Position Beacon Ring */}
         {cn.isCurrent && (
           <circle
             r={cn.radius + 9}
@@ -1257,7 +1102,6 @@ const AtlasNodeShape: React.FC<{
           />
         )}
 
-        {/* Selected Brass Selection Halo */}
         {isSelected && (
           <circle
             r={cn.radius + 5}
@@ -1267,79 +1111,21 @@ const AtlasNodeShape: React.FC<{
           />
         )}
 
-        {/* Medallion Body */}
         <circle
           r={cn.radius}
-          fill={
-            cn.isSecret
-              ? palette.paperAccent
-              : cn.isCurrent
-                ? palette.shallows
-                : palette.landInner
-          }
+          fill={hasKenneyAtlas ? "transparent" : palette.landInner}
           stroke={ringStroke}
-          strokeWidth={isSelected ? 2.8 : cn.tier === "capital" ? 2.4 : 2}
+          strokeWidth={isSelected ? 2.6 : cn.tier === "capital" ? 2.2 : 1.8}
           strokeDasharray={cn.isRumored || cn.isSecret ? "4 3" : undefined}
         />
 
-        {/* Tiered Hand-Drawn Iconography inside Medallion */}
-        {cn.tier === "capital" && (
-          <g
-            stroke={cn.isCurrent ? palette.teal : palette.brass}
-            strokeWidth="1.5"
-            fill="none"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          >
-            {/* Gabled harbor town + clocktower spire */}
-            <path d="M -9 7 V -1 L -5 -5 L -1 -1 V 7" />
-            <path d="M -1 7 V -4 L 3 -10 L 7 -4 V 7" />
-            <line x1="-11" y1="7" x2="11" y2="7" />
-            <circle cx="3" cy="-2" r="1.3" fill={palette.brass} />
-          </g>
+        {!hasKenneyAtlas && (
+          <circle
+            r={cn.tier === "capital" ? 5 : 4}
+            fill={cn.isCurrent ? palette.teal : palette.brass}
+          />
         )}
 
-        {cn.tier === "settlement" && (
-          <g
-            stroke={cn.isRumored ? palette.inkMuted : palette.ink}
-            strokeWidth="1.4"
-            fill="none"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          >
-            <path d="M -7 6 V -1 L 0 -6 L 7 -1 V 6 Z" />
-            <line x1="-1" y1="6" x2="-1" y2="2" />
-            <line x1="1" y1="6" x2="1" y2="2" />
-          </g>
-        )}
-
-        {cn.tier === "vault" && (
-          <g
-            stroke={cn.isSecret ? palette.rose : palette.inkDim}
-            strokeWidth="1.5"
-            fill="none"
-            strokeLinecap="round"
-          >
-            {/* Submerged arch / iron bars */}
-            <path d="M -6 7 V -1 A 6 6 0 0 1 6 -1 V 7" />
-            <line x1="-2" y1="-2" x2="-2" y2="7" />
-            <line x1="2" y1="-2" x2="2" y2="7" />
-          </g>
-        )}
-
-        {cn.tier === "outpost" && (
-          <g
-            stroke={palette.brass}
-            strokeWidth="1.5"
-            fill="none"
-            strokeLinecap="round"
-          >
-            <path d="M -4 7 L -2 -6 H 2 L 4 7" />
-            <circle cx="0" cy="-2" r="1.4" fill={palette.brass} />
-          </g>
-        )}
-
-        {/* Quest Target Star Crest (upper-right) */}
         {isQuestTarget && (
           <g transform={`translate(${cn.radius - 1}, ${-(cn.radius - 1)})`}>
             <polygon
@@ -1351,7 +1137,6 @@ const AtlasNodeShape: React.FC<{
           </g>
         )}
 
-        {/* Rumored '?' seal (upper-left) */}
         {cn.isRumored && (
           <g transform={`translate(${-(cn.radius - 2)}, ${-(cn.radius - 2)})`}>
             <circle
@@ -1374,7 +1159,6 @@ const AtlasNodeShape: React.FC<{
         )}
       </g>
 
-      {/* Settlement Label + Subtitle with high-contrast backdrop halo */}
       <text
         x={cn.labelX - cn.x}
         y={cn.labelY - cn.y}
@@ -1388,7 +1172,7 @@ const AtlasNodeShape: React.FC<{
                 ? palette.inkDim
                 : palette.ink
         }
-        fontSize={cn.tier === "capital" ? 21 : 18}
+        fontSize={cn.tier === "capital" ? 20 : 17}
         fontWeight="700"
         fontFamily="Georgia, serif"
         paintOrder="stroke"
@@ -1412,7 +1196,7 @@ const AtlasNodeShape: React.FC<{
                 ? palette.teal
                 : palette.inkMuted
         }
-        fontSize="13"
+        fontSize="12.5"
         fontWeight="500"
         fontFamily="sans-serif"
         paintOrder="stroke"

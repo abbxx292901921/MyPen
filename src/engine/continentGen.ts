@@ -1,4 +1,5 @@
 import { GENERATOR_VERSION } from "./config";
+import { planSettlementBuildings, themeForBiome } from "./prefabs";
 import { cleanText, clampInt, clampNum, slugify } from "./security";
 import { hashString, mulberry32 } from "./tileMapGen";
 import type {
@@ -71,6 +72,79 @@ export function atlasCoordsToGrid(ax: number, ay: number): { x: number; y: numbe
   };
 }
 
+export function computeMeanderingRoadCells(
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  roadSeed: number,
+  width = CONTINENT_WIDTH,
+  height = CONTINENT_HEIGHT,
+): Array<{ x: number; y: number }> {
+  const sx = Math.max(0, Math.min(width - 1, Math.round(from.x)));
+  const sy = Math.max(0, Math.min(height - 1, Math.round(from.y)));
+  const tx = Math.max(0, Math.min(width - 1, Math.round(to.x)));
+  const ty = Math.max(0, Math.min(height - 1, Math.round(to.y)));
+
+  if (sx === tx && sy === ty) {
+    return [{ x: sx, y: sy }];
+  }
+
+  const rng = mulberry32((roadSeed >>> 0) || 1337);
+  const dx = tx - sx;
+  const dy = ty - sy;
+  const dist = Math.hypot(dx, dy);
+
+  const waypoints: Array<{ x: number; y: number }> = [{ x: sx, y: sy }];
+  const numAnchors = dist >= 7 ? 2 : dist >= 3.5 ? 1 : 0;
+  const nx = -dy / Math.max(1, dist);
+  const ny = dx / Math.max(1, dist);
+
+  for (let i = 0; i < numAnchors; i += 1) {
+    const t = (i + 1) / (numAnchors + 1);
+    const maxAmp = Math.max(1.4, Math.min(3.4, dist * 0.28));
+    const sign = i % 2 === 0 ? (rng() < 0.5 ? 1 : -1) : rng() < 0.5 ? -1 : 1;
+    const amp = sign * (0.65 + rng() * 0.85) * maxAmp;
+    const wx = clampInt(Math.round(sx + dx * t + nx * amp), 1, width - 2, Math.round(sx + dx * t));
+    const wy = clampInt(Math.round(sy + dy * t + ny * amp), 1, height - 2, Math.round(sy + dy * t));
+    waypoints.push({ x: wx, y: wy });
+  }
+  waypoints.push({ x: tx, y: ty });
+
+  const cells: Array<{ x: number; y: number }> = [{ x: sx, y: sy }];
+  let cx = sx;
+  let cy = sy;
+
+  for (let wIdx = 1; wIdx < waypoints.length; wIdx += 1) {
+    const goal = waypoints[wIdx];
+    let guard = 0;
+    while ((cx !== goal.x || cy !== goal.y) && guard < width * height) {
+      guard += 1;
+      const remX = goal.x - cx;
+      const remY = goal.y - cy;
+      let moveX = false;
+      if (remX !== 0 && remY !== 0) {
+        const probX = Math.abs(remX) / (Math.abs(remX) + Math.abs(remY));
+        const jitter = (rng() - 0.5) * 0.25;
+        moveX = rng() < Math.max(0.15, Math.min(0.85, probX + jitter));
+      } else {
+        moveX = remX !== 0;
+      }
+
+      if (moveX) {
+        cx += remX > 0 ? 1 : -1;
+      } else if (remY !== 0) {
+        cy += remY > 0 ? 1 : -1;
+      }
+
+      const prev = cells[cells.length - 1];
+      if (!prev || prev.x !== cx || prev.y !== cy) {
+        cells.push({ x: cx, y: cy });
+      }
+    }
+  }
+
+  return cells;
+}
+
 export function createBlankContinentGrid(
   fill: ContinentTerrain = "water",
   terrainLocked = false,
@@ -140,7 +214,7 @@ function inferPrimaryBiomes(seedInfo: GeographySeedInput): {
 
   if (wantsSnow) {
     return {
-      coast: wantsArchipelago ? "archipelago" : "peninsula",
+      coast: wantsArchipelago ? "archipelago" : "continent",
       main: "snow",
       secondary: "stone",
       accent: "grass",
@@ -149,7 +223,7 @@ function inferPrimaryBiomes(seedInfo: GeographySeedInput): {
   }
   if (wantsDesert) {
     return {
-      coast: seedInfo.mapStyle === "coastal" ? "harbor-bay" : "inland",
+      coast: seedInfo.mapStyle === "coastal" ? "continent" : "inland",
       main: "sand",
       secondary: "dirt",
       accent: "stone",
@@ -158,7 +232,7 @@ function inferPrimaryBiomes(seedInfo: GeographySeedInput): {
   }
   if (seedInfo.mapStyle === "stonework") {
     return {
-      coast: wantsArchipelago ? "archipelago" : "peninsula",
+      coast: wantsArchipelago ? "archipelago" : "continent",
       main: "stone",
       secondary: wantsAutumn ? "autumn" : "dirt",
       accent: "grass",
@@ -174,12 +248,12 @@ function inferPrimaryBiomes(seedInfo: GeographySeedInput): {
       landmarkDefault: "trees",
     };
   }
-  // coastal default
+  // continent section default (coastline on 2-3 sides, landmass extending off 1-2 map edges)
   return {
-    coast: wantsArchipelago ? "archipelago" : "harbor-bay",
-    main: wantsAutumn ? "grass" : "grass",
+    coast: wantsArchipelago ? "archipelago" : "continent",
+    main: wantsAutumn ? "autumn" : "grass",
     secondary: "sand",
-    accent: wantsAutumn ? "autumn" : "stone",
+    accent: wantsAutumn ? "grass" : "stone",
     landmarkDefault: wantsArcane ? "crystals" : "trees",
   };
 }
@@ -324,14 +398,25 @@ export function generateGeographySpecOffline(
       toPoiId: pois[1].id,
       name: `${seedInfo.place} High Road`,
       danger: "low",
+      isSecret: false,
     },
     {
       fromPoiId: pois[0].id,
       toPoiId: pois[2].id,
       name: "Lowland Causeway",
       danger: "moderate",
+      isSecret: false,
     },
   ];
+
+  // Secondary non-essential random route between outer settlements (1/6 chance secret non-displayed route)
+  roads.push({
+    fromPoiId: pois[1].id,
+    toPoiId: pois[2].id,
+    name: "Smuggler's Cut",
+    danger: "moderate",
+    isSecret: Math.floor(rng() * 6) === 0,
+  });
 
   if (pois[4]) {
     roads.push({
@@ -339,6 +424,14 @@ export function generateGeographySpecOffline(
       toPoiId: pois[4].id,
       name: "Ridge Survey Track",
       danger: "moderate",
+      isSecret: false,
+    });
+    roads.push({
+      fromPoiId: pois[2].id,
+      toPoiId: pois[4].id,
+      name: "Old Cairn Shortcut",
+      danger: "high",
+      isSecret: Math.floor(rng() * 6) === 0,
     });
   }
 
@@ -471,6 +564,7 @@ export function validateAndSanitizeGeographySpec(
           | "low"
           | "moderate"
           | "high",
+        isSecret: Boolean(r.isSecret),
       };
     })
     .filter((r) => r.fromPoiId !== r.toPoiId);
@@ -508,14 +602,22 @@ export function rasterizeGeographyToContinent(
     noise.push(row);
   }
 
+  // Pick which 1-2 map edges carry continuous continental landmass (when not archipelago)
+  const shelfMode = Math.abs(seedNum) % 4;
+  // 0: west + north edges; 1: east + north; 2: west + south; 3: west edge shelf
+  const shelfNorth = shelfMode === 0 || shelfMode === 1;
+  const shelfSouth = shelfMode === 2;
+  const shelfWest = shelfMode === 0 || shelfMode === 2 || shelfMode === 3;
+  const shelfEast = shelfMode === 1;
+
   // 1. Landmass mask + biome zone selection
   for (let y = 0; y < CONTINENT_HEIGHT; y += 1) {
     const ny = (y + 0.5) / CONTINENT_HEIGHT;
     for (let x = 0; x < CONTINENT_WIDTH; x += 1) {
       const nx = (x + 0.5) / CONTINENT_WIDTH;
-      // Keep outer 1-cell sea border on coastal profiles so coastlines auto-tile crisply
+      // Only enforce a 4-edge ocean ring on island/archipelago profiles
       if (
-        spec.coastlineProfile !== "inland" &&
+        spec.coastlineProfile === "archipelago" &&
         (x === 0 || y === 0 || x === CONTINENT_WIDTH - 1 || y === CONTINENT_HEIGHT - 1)
       ) {
         grid.terrain[y][x] = "water";
@@ -527,13 +629,14 @@ export function rasterizeGeographyToContinent(
       if (spec.coastlineProfile === "inland") {
         isLand = true;
       } else if (spec.coastlineProfile === "harbor-bay") {
-        // crescent landmass sweeping from north/west/east around a southern harbor bay
-        const bayDist = Math.hypot((nx - 0.34) / 0.24, (ny - 0.82) / 0.28);
-        const edgeDist = Math.hypot((nx - 0.5) / 0.45, (ny - 0.48) / 0.44);
-        isLand = edgeDist + nVal < 1.0 && bayDist > 0.72;
+        // Continental coast off the north & west edges curving around a southeastern harbor bay
+        const onNorthWestShelf = nx < 0.22 || ny < 0.2;
+        const bayDist = Math.hypot((nx - 0.52) / 0.3, (ny - 0.88) / 0.34);
+        const coreDist = Math.hypot((nx - 0.36) / 0.62, (ny - 0.34) / 0.58);
+        isLand = (onNorthWestShelf || coreDist + nVal < 0.96) && bayDist > 0.72;
       } else if (spec.coastlineProfile === "peninsula") {
-        const penDist = Math.hypot((nx - 0.52) / 0.42, (ny - 0.44) / 0.42);
-        isLand = ny < 0.22 || penDist + nVal < 0.96;
+        const penDist = Math.hypot((nx - 0.52) / 0.42, (ny - 0.44) / 0.44);
+        isLand = ny < 0.24 || penDist + nVal < 0.96;
       } else if (spec.coastlineProfile === "archipelago") {
         // Cluster islands around biomeZone centers & POIs
         let maxPull = 0;
@@ -547,9 +650,17 @@ export function rasterizeGeographyToContinent(
         }
         isLand = maxPull + nVal > 0.14;
       } else {
-        // continent
-        const dist = Math.hypot((nx - 0.5) / 0.44, (ny - 0.5) / 0.44);
-        isLand = dist + nVal < 1.02;
+        // "continent" section: continuous landmass bleeding off 1-2 borders, organic coast on others
+        const anchorX = shelfWest ? 0.18 : shelfEast ? 0.82 : 0.36;
+        const anchorY = shelfNorth ? 0.22 : shelfSouth ? 0.78 : 0.46;
+        const shoreField =
+          Math.hypot((nx - anchorX) / 0.76, (ny - anchorY) / 0.72) + nVal;
+        const edgeExtend =
+          (shelfWest && nx < 0.16) ||
+          (shelfEast && nx > 0.84) ||
+          (shelfNorth && ny < 0.16) ||
+          (shelfSouth && ny > 0.84);
+        isLand = edgeExtend || shoreField < 0.95;
       }
 
       if (!isLand) {
@@ -594,47 +705,52 @@ export function rasterizeGeographyToContinent(
     }
   }
 
-  // 2. Mountain ranges
+  // 2. Mountain ranges (2-cell cohesive width so stone ridges never render as 1-cell thin lines)
   for (const range of spec.mountainRanges) {
     const x0 = clampInt(range.fromX * CONTINENT_WIDTH, 1, CONTINENT_WIDTH - 2, 6);
     const y0 = clampInt(range.fromY * CONTINENT_HEIGHT, 1, CONTINENT_HEIGHT - 2, 4);
     const x1 = clampInt(range.toX * CONTINENT_WIDTH, 1, CONTINENT_WIDTH - 2, 14);
     const y1 = clampInt(range.toY * CONTINENT_HEIGHT, 1, CONTINENT_HEIGHT - 2, 6);
     const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+    const stampMountain = (mx: number, my: number, snow: boolean) => {
+      if (mx < 1 || mx >= CONTINENT_WIDTH - 1 || my < 1 || my >= CONTINENT_HEIGHT - 1) return;
+      if (grid.terrain[my]?.[mx] && grid.terrain[my][mx] !== "water") {
+        grid.terrain[my][mx] = snow ? "snow" : "stone";
+      }
+    };
     for (let s = 0; s <= steps; s += 1) {
       const cx = Math.round(x0 + ((x1 - x0) * s) / steps);
       const cy = Math.round(y0 + ((y1 - y0) * s) / steps);
-      if (grid.terrain[cy]?.[cx] && grid.terrain[cy][cx] !== "water") {
-        grid.terrain[cy][cx] = range.snowCapped && s % 2 === 0 ? "snow" : "stone";
-      }
+      const snow = Boolean(range.snowCapped && s % 2 === 0);
+      stampMountain(cx, cy, snow);
+      stampMountain(cx + 1, cy, false);
+      stampMountain(cx, cy + 1, false);
     }
   }
 
-  // 3. Roads connecting POIs
-  for (const r of spec.roads) {
+  // 3. Randomized meandering autotiler roads connecting POIs (skip 1/6th secret non-displayed routes)
+  const safeLand = spec.biomeZones[0]?.biome || "grass";
+  const effectiveSeedNum = seedNum || 1847;
+  spec.roads.forEach((r, idx) => {
+    if (r.isSecret) return;
     const from = poiGridCoords.get(r.fromPoiId);
     const to = poiGridCoords.get(r.toPoiId);
-    if (!from || !to) continue;
-    let cx = from.x;
-    let cy = from.y;
-    const safeLand = spec.biomeZones[0]?.biome || "grass";
-    const markRoad = (rx: number, ry: number) => {
-      if (ry < 0 || ry >= CONTINENT_HEIGHT || rx < 0 || rx >= CONTINENT_WIDTH) return;
-      if (grid.terrain[ry][rx] === "water") {
-        grid.terrain[ry][rx] = safeLand;
+    if (!from || !to) return;
+    const roadCells = computeMeanderingRoadCells(
+      from,
+      to,
+      effectiveSeedNum ^ (idx * 7919),
+      CONTINENT_WIDTH,
+      CONTINENT_HEIGHT,
+    );
+    for (const pt of roadCells) {
+      if (pt.y < 0 || pt.y >= CONTINENT_HEIGHT || pt.x < 0 || pt.x >= CONTINENT_WIDTH) continue;
+      if (grid.terrain[pt.y][pt.x] === "water") {
+        grid.terrain[pt.y][pt.x] = safeLand;
       }
-      grid.roads[ry][rx] = true;
-    };
-    while (cx !== to.x) {
-      markRoad(cx, cy);
-      cx += cx < to.x ? 1 : -1;
+      grid.roads[pt.y][pt.x] = true;
     }
-    while (cy !== to.y) {
-      markRoad(cx, cy);
-      cy += cy < to.y ? 1 : -1;
-    }
-    markRoad(to.x, to.y);
-  }
+  });
 
   // 4. Landmark stamps from POIs + biome decoration
   const landmarks: ContinentLandmark[] = [];
@@ -654,22 +770,31 @@ export function rasterizeGeographyToContinent(
     usedCells.add(`${gc.x},${gc.y}`);
   }
 
-  // Add subtle scatter of biome landmarks on non-road land cells
-  for (let y = 2; y < CONTINENT_HEIGHT - 2; y += 2) {
-    for (let x = 2; x < CONTINENT_WIDTH - 2; x += 3) {
+  // Add scatter of biome landmarks (including roguelite trees on grassy/autumn terrain)
+  for (let y = 1; y < CONTINENT_HEIGHT - 1; y += 1) {
+    for (let x = 1; x < CONTINENT_WIDTH - 1; x += 2) {
       if (usedCells.has(`${x},${y}`)) continue;
       if (grid.roads[y][x]) continue;
       const t = grid.terrain[y][x];
       if (t === "water") continue;
       const roll = rng();
-      if (t === "grass" && roll < 0.24) {
-        landmarks.push({ x, y, kind: "trees", variant: Math.floor(rng() * 6) });
+      if (t === "grass" && roll < 0.28) {
+        landmarks.push({ x, y, kind: "trees", variant: Math.floor(rng() * 7) });
+        usedCells.add(`${x},${y}`);
       } else if (t === "autumn" && roll < 0.22) {
-        landmarks.push({ x, y, kind: roll < 0.12 ? "mushrooms" : "trees", variant: Math.floor(rng() * 6) });
-      } else if (t === "snow" && roll < 0.18) {
-        landmarks.push({ x, y, kind: roll < 0.08 ? "igloo" : "crystals", variant: 0 });
-      } else if (t === "stone" && roll < 0.16) {
+        landmarks.push({
+          x,
+          y,
+          kind: roll < 0.09 ? "mushrooms" : "trees",
+          variant: Math.floor(rng() * 7),
+        });
+        usedCells.add(`${x},${y}`);
+      } else if (t === "snow" && roll < 0.16) {
+        landmarks.push({ x, y, kind: roll < 0.06 ? "igloo" : "crystals", variant: 0 });
+        usedCells.add(`${x},${y}`);
+      } else if (t === "stone" && roll < 0.14) {
         landmarks.push({ x, y, kind: "crystals", variant: Math.floor(rng() * 3) });
+        usedCells.add(`${x},${y}`);
       }
     }
   }
@@ -757,14 +882,16 @@ export function buildAtlasFromContinentAndSpec(args: {
   grid: ContinentGridData;
   seedInfo: GeographySeedInput;
   cast?: NpcRecord[];
+  gridSeed?: number;
 }): {
   nodes: AtlasNode[];
   routes: RouteDefinition[];
   mapPlans: Record<string, MapPlan>;
   lore: LoreEntry[];
 } {
-  const { spec, grid, seedInfo, cast = [] } = args;
+  const { spec, grid, seedInfo, cast = [], gridSeed } = args;
   const seedBase = resolveGeographySeedNumber(seedInfo);
+  const effectiveGridSeed = (gridSeed ?? seedBase) || 1847;
 
   const nodes: AtlasNode[] = spec.pois.map((poi, idx) => {
     const gx = clampInt(poi.x * grid.width, 1, grid.width - 2, 4);
@@ -795,7 +922,7 @@ export function buildAtlasFromContinentAndSpec(args: {
     nodes.unshift(hub);
   }
 
-  // Ensure all non-secret nodes form one connected graph
+  // Ensure all non-secret nodes form one connected graph via non-secret roads
   const routes: RouteDefinition[] = [];
   const edgeSet = new Set<string>();
   const addRoutePair = (
@@ -804,18 +931,31 @@ export function buildAtlasFromContinentAndSpec(args: {
     name: string,
     danger: "low" | "moderate" | "high",
     idx: number,
+    isSecret = false,
   ) => {
     const pairKey = [fromNode.id, toNode.id].sort().join("::");
     if (edgeSet.has(pairKey) || fromNode.id === toNode.id) return;
     edgeSet.add(pairKey);
     const dist = Math.hypot(toNode.x - fromNode.x, toNode.y - fromNode.y);
     const length = Math.max(3, Math.min(7, Math.round(dist / 120) + 2));
+    const fromGrid = atlasCoordsToGrid(fromNode.x, fromNode.y);
+    const toGrid = atlasCoordsToGrid(toNode.x, toNode.y);
     const midGrid = atlasCoordsToGrid(
       (fromNode.x + toNode.x) / 2,
       (fromNode.y + toNode.y) / 2,
     );
     const midTerrain = grid.terrain[midGrid.y]?.[midGrid.x] || "grass";
     const routeId = slugify(`${fromNode.id}-to-${toNode.id}`);
+    const gridPath =
+      !isSecret && !grid.terrainLocked
+        ? computeMeanderingRoadCells(
+            fromGrid,
+            toGrid,
+            effectiveGridSeed ^ (idx * 7919),
+            grid.width,
+            grid.height,
+          )
+        : undefined;
     routes.push({
       id: routeId,
       name: cleanText(name, 80, `${fromNode.name} — ${toNode.name}`),
@@ -825,6 +965,8 @@ export function buildAtlasFromContinentAndSpec(args: {
       length,
       seed: ((seedBase + idx * 173) % 90000) + 100,
       danger,
+      isSecret: isSecret || undefined,
+      gridPath,
       weatherExposure:
         midTerrain === "snow"
           ? "biting ridge wind and frost"
@@ -840,10 +982,10 @@ export function buildAtlasFromContinentAndSpec(args: {
   spec.roads.forEach((r, idx) => {
     const f = nodes.find((n) => n.id === r.fromPoiId);
     const t = nodes.find((n) => n.id === r.toPoiId);
-    if (f && t) addRoutePair(f, t, r.name, r.danger || "low", idx);
+    if (f && t) addRoutePair(f, t, r.name, r.danger || "low", idx, Boolean(r.isSecret));
   });
 
-  // Guarantee connectivity for all non-director-only nodes
+  // Guarantee connectivity for all non-director-only nodes using public (non-secret) routes
   const publicNodes = nodes.filter((n) => n.visibility !== "director-only");
   if (publicNodes.length > 1) {
     const visited = new Set<string>([publicNodes[0].id]);
@@ -851,6 +993,7 @@ export function buildAtlasFromContinentAndSpec(args: {
     while (queue.length > 0) {
       const cur = queue.shift()!;
       for (const rt of routes) {
+        if (rt.isSecret) continue;
         const next = rt.fromId === cur ? rt.toId : rt.toId === cur ? rt.fromId : null;
         if (next && !visited.has(next)) {
           visited.add(next);
@@ -860,7 +1003,32 @@ export function buildAtlasFromContinentAndSpec(args: {
     }
     for (const n of publicNodes) {
       if (!visited.has(n.id)) {
-        addRoutePair(publicNodes[0], n, `${publicNodes[0].name} — ${n.name} Track`, "low", routes.length);
+        const roadIdx = spec.roads.length + routes.length;
+        addRoutePair(
+          publicNodes[0],
+          n,
+          `${publicNodes[0].name} — ${n.name} Track`,
+          "low",
+          roadIdx,
+          false,
+        );
+        if (!grid.terrainLocked) {
+          const fromGrid = atlasCoordsToGrid(publicNodes[0].x, publicNodes[0].y);
+          const toGrid = atlasCoordsToGrid(n.x, n.y);
+          const safeLand = spec.biomeZones[0]?.biome || "grass";
+          for (const pt of computeMeanderingRoadCells(
+            fromGrid,
+            toGrid,
+            effectiveGridSeed ^ (roadIdx * 7919),
+            grid.width,
+            grid.height,
+          )) {
+            if (grid.terrain[pt.y]?.[pt.x] === "water") {
+              grid.terrain[pt.y][pt.x] = safeLand;
+            }
+            if (grid.roads[pt.y]) grid.roads[pt.y][pt.x] = true;
+          }
+        }
         visited.add(n.id);
       }
     }
@@ -876,18 +1044,55 @@ export function buildAtlasFromContinentAndSpec(args: {
     const extId = node.mapId || `${node.id}-ext`;
     node.mapId = extId;
     const isVault = node.visibility === "director-only" || node.kind === "dungeon";
-    const w = isVault ? 14 : 20;
-    const h = isVault ? 12 : 16;
+    const isMajorHub = node.kind === "town" || node.kind === "city" || idx === 0;
+    const w = isVault ? 14 : isMajorHub ? 30 : 26;
+    const h = isVault ? 12 : isMajorHub ? 22 : 18;
     settlementDims.set(node.id, { w, h });
     settlementExitCounts.set(node.id, { north: 0, south: 0, east: 0, west: 0, door: 0 });
 
     const gc = atlasCoordsToGrid(node.x, node.y);
     const localTerrain = grid.terrain[gc.y]?.[gc.x] || "grass";
     const biome = isVault ? "interior-stone" : biomeForTerrain(localTerrain);
+    const biomeTheme = themeForBiome(biome, localTerrain);
 
     const innId = `${node.id}-inn`;
+    const inn2fId = `${innId}-2f`;
     const castMember = cast[idx % Math.max(1, cast.length)];
     const buildInn = !isVault && (node.hydrated || idx === 0);
+    const spawn = { x: Math.floor(w / 2), y: Math.floor(h / 2) };
+    const planSeed = ((seedBase + idx * 73) % 50000) + 10;
+
+    let settlementBuildings: MapPlan["buildings"] = undefined;
+    if (buildInn) {
+      const planned = planSettlementBuildings({
+        extId,
+        atlasNodeId: node.id,
+        nodeName: node.name,
+        width: w,
+        height: h,
+        seed: planSeed,
+        biome,
+        biomeTheme,
+        spawn,
+        minBuildings: isMajorHub ? 5 : 4,
+        existingBuildings: [
+          {
+            id: `${node.id}-inn-b`,
+            name: node.services[0] || `${node.name} Hall`,
+            x: 4,
+            y: 3,
+            w: 6,
+            h: 4,
+            targetMapId: innId,
+            doorOffsetX: 3,
+            prefabKind: "tavern",
+            windowColumns: [1, 4],
+          },
+        ],
+      });
+      settlementBuildings = planned.buildings;
+      Object.assign(mapPlans, planned.companionInteriors);
+    }
 
     mapPlans[extId] = {
       id: extId,
@@ -896,31 +1101,20 @@ export function buildAtlasFromContinentAndSpec(args: {
       atlasNodeId: node.id,
       kind: isVault ? "interior" : "settlement",
       biome,
+      biomeTheme,
+      interiorTemplate: isVault ? "crypt" : undefined,
       width: w,
       height: h,
-      seed: ((seedBase + idx * 73) % 50000) + 10,
+      seed: planSeed,
       generatorVersion: GENERATOR_VERSION,
-      spawn: { x: Math.floor(w / 2), y: Math.floor(h / 2) },
-      buildings: buildInn
-        ? [
-            {
-              id: `${node.id}-inn-b`,
-              name: node.services[0] || `${node.name} Hall`,
-              x: 5,
-              y: 3,
-              w: 6,
-              h: 4,
-              targetMapId: innId,
-              doorOffsetX: 3,
-            },
-          ]
-        : undefined,
+      spawn,
+      buildings: settlementBuildings,
       pois: [
         {
           id: `${node.id}-marker`,
           name: `${node.name} Milestone`,
           kind: "examine",
-          x: Math.min(w - 3, Math.floor(w / 2) + 3),
+          x: Math.min(w - 3, Math.floor(w / 2) + 2),
           y: Math.floor(h / 2),
           description: node.summary,
           loreId: `lore-${node.id}`,
@@ -933,8 +1127,8 @@ export function buildAtlasFromContinentAndSpec(args: {
                 npcId: castMember.id,
                 name: castMember.name,
                 role: castMember.role,
-                x: 11,
-                y: 6,
+                x: Math.floor(w / 2) - 2,
+                y: Math.floor(h / 2) + 1,
                 spriteHue: "#d9a65c",
               },
             ]
@@ -950,6 +1144,8 @@ export function buildAtlasFromContinentAndSpec(args: {
         atlasNodeId: node.id,
         kind: "interior",
         biome: idx % 2 === 0 ? "interior-tavern" : "interior-shop",
+        interiorTemplate: idx % 2 === 0 ? "tavern_taproom" : "general_store",
+        floorLevel: 1,
         width: 14,
         height: 11,
         seed: ((seedBase + idx * 97) % 50000) + 21,
@@ -983,9 +1179,63 @@ export function buildAtlasFromContinentAndSpec(args: {
             x: 7,
             y: 10,
             targetMapId: extId,
-            targetSpawnX: 8,
-            targetSpawnY: 8,
+            targetSpawnX: 7,
+            targetSpawnY: 7,
             label: `Step outside to ${node.name}`,
+            portalKind: "door",
+            gateStatus: "open",
+          },
+          {
+            side: "door",
+            x: 11,
+            y: 2,
+            targetMapId: inn2fId,
+            targetSpawnX: 11,
+            targetSpawnY: 3,
+            label: `Climb upstairs to ${node.name} Loft (2F)`,
+            portalKind: "stair_up",
+            gateStatus: "open",
+          },
+        ],
+      };
+
+      mapPlans[inn2fId] = {
+        id: inn2fId,
+        name: `${node.services[0] || node.name} — Upper Quarters (2F)`,
+        parentId: innId,
+        subFloorParentId: innId,
+        floorLevel: 2,
+        atlasNodeId: node.id,
+        kind: "interior",
+        biome: "interior-tavern",
+        interiorTemplate: "inn_quarters",
+        width: 14,
+        height: 11,
+        seed: ((seedBase + idx * 97) % 50000) + 59,
+        generatorVersion: GENERATOR_VERSION,
+        spawn: { x: 11, y: 3 },
+        pois: [
+          {
+            id: `${node.id}-upper-desk`,
+            name: "Window Lookout",
+            kind: "examine",
+            x: 4,
+            y: 4,
+            description: `An upper casement looking out across the roofs of ${node.name}.`,
+          },
+        ],
+        npcs: [],
+        exits: [
+          {
+            side: "door",
+            x: 11,
+            y: 2,
+            targetMapId: innId,
+            targetSpawnX: 11,
+            targetSpawnY: 3,
+            label: "Descend stairs",
+            portalKind: "stair_down",
+            gateStatus: "open",
           },
         ],
       };
@@ -1003,13 +1253,15 @@ export function buildAtlasFromContinentAndSpec(args: {
           targetSpawnX: hubPlan.spawn.x,
           targetSpawnY: hubPlan.spawn.y,
           label: `Climb back to ${nodes[0].name}`,
+          portalKind: "ladder_up",
+          gateStatus: "open",
         });
       }
     }
   });
 
-  // Wire EVERY route bidirectionally on compass-accurate edges
-  routes.forEach((route) => {
+  // Wire EVERY route bidirectionally on compass-accurate edges using compact 50:1 chained RouteChunks (<= 200 longest axis)
+  routes.forEach((route, routeIdx) => {
     const fromNode = nodes.find((n) => n.id === route.fromId);
     const toNode = nodes.find((n) => n.id === route.toId);
     if (!fromNode || !toNode || !fromNode.mapId || !toNode.mapId) return;
@@ -1019,8 +1271,25 @@ export function buildAtlasFromContinentAndSpec(args: {
     if (!fromPlan || !toPlan) return;
 
     const { fromSide, toSide, horizontal } = compassDirection(fromNode, toNode);
-    const rw = horizontal ? 22 : 16;
-    const rh = horizontal ? 14 : 20;
+    const dxCells = Math.max(
+      2,
+      Math.round(Math.abs(toNode.x - fromNode.x) / CONTINENT_CELL_W),
+    );
+    const dyCells = Math.max(
+      2,
+      Math.round(Math.abs(toNode.y - fromNode.y) / CONTINENT_CELL_H),
+    );
+    const primarySpan = (horizontal ? dxCells : dyCells) * 50;
+    const chunkCount = Math.max(1, Math.min(4, Math.ceil(primarySpan / 180)));
+    const chunkPrimary = clampInt(Math.round(primarySpan / chunkCount), 80, 196, 140);
+    const chunkCross = clampInt(
+      Math.round(Math.max(2, horizontal ? dyCells : dxCells) * 24),
+      44,
+      96,
+      56,
+    );
+    const rw = horizontal ? chunkPrimary : chunkCross;
+    const rh = horizontal ? chunkCross : chunkPrimary;
 
     const fromCounts = settlementExitCounts.get(fromNode.id)!;
     const toCounts = settlementExitCounts.get(toNode.id)!;
@@ -1029,8 +1298,11 @@ export function buildAtlasFromContinentAndSpec(args: {
     fromCounts[fromSide] += 1;
     toCounts[toSide] += 1;
 
-    const rFromExit = exitCoordsForSide(toSide, rw, rh, 0); // entering route on opposite side
-    const rToExit = exitCoordsForSide(fromSide, rw, rh, 0);
+    const chunkIds = Array.from({ length: chunkCount }, (_, ci) =>
+      ci === 0 ? route.mapPlanId : `${route.mapPlanId}-${ci + 1}`,
+    );
+    const entryOnChunk = exitCoordsForSide(toSide, rw, rh, 0);
+    const exitOnChunk = exitCoordsForSide(fromSide, rw, rh, 0);
 
     fromPlan.exits = [
       ...(fromPlan.exits || []),
@@ -1038,10 +1310,12 @@ export function buildAtlasFromContinentAndSpec(args: {
         side: fromSide,
         x: fCoord.x,
         y: fCoord.y,
-        targetMapId: route.mapPlanId,
-        targetSpawnX: rFromExit.spawnX,
-        targetSpawnY: rFromExit.spawnY,
+        targetMapId: chunkIds[0],
+        targetSpawnX: entryOnChunk.spawnX,
+        targetSpawnY: entryOnChunk.spawnY,
         label: `To ${route.name}`,
+        portalKind: "exit",
+        gateStatus: "open",
       },
     ];
 
@@ -1051,57 +1325,89 @@ export function buildAtlasFromContinentAndSpec(args: {
         side: toSide,
         x: tCoord.x,
         y: tCoord.y,
-        targetMapId: route.mapPlanId,
-        targetSpawnX: rToExit.spawnX,
-        targetSpawnY: rToExit.spawnY,
+        targetMapId: chunkIds[chunkCount - 1],
+        targetSpawnX: exitOnChunk.spawnX,
+        targetSpawnY: exitOnChunk.spawnY,
         label: `To ${route.name}`,
+        portalKind: "exit",
+        gateStatus: "open",
       },
     ];
 
-    mapPlans[route.mapPlanId] = {
-      id: route.mapPlanId,
-      name: route.name,
-      parentId: null,
-      atlasNodeId: fromNode.id,
-      kind: "route",
-      biome: route.biome,
-      width: rw,
-      height: rh,
-      seed: route.seed,
-      generatorVersion: GENERATOR_VERSION,
-      spawn: { x: rFromExit.spawnX, y: rFromExit.spawnY },
-      pois: [
+    chunkIds.forEach((chunkId, ci) => {
+      const prevMapId = ci === 0 ? fromPlan.id : chunkIds[ci - 1];
+      const nextMapId = ci === chunkCount - 1 ? toPlan.id : chunkIds[ci + 1];
+      const prevSpawn = ci === 0 ? fCoord : exitOnChunk;
+      const nextSpawn = ci === chunkCount - 1 ? tCoord : entryOnChunk;
+
+      const routePois: MapPlan["pois"] = [
         {
-          id: `${route.id}-milepost`,
-          name: route.landmarks[0] || `${route.name} Marker`,
+          id: `${route.id}-milepost-${ci}`,
+          name:
+            ci === 0
+              ? route.landmarks[0] || `${route.name} Marker`
+              : `${route.name} Stage ${ci + 1}`,
           kind: "examine",
           x: Math.floor(rw / 2),
           y: Math.floor(rh / 2),
           description: `Milepost along ${route.name} (${route.weatherExposure}).`,
         },
-      ],
-      npcs: [],
-      exits: [
-        {
-          side: toSide,
-          x: rFromExit.x,
-          y: rFromExit.y,
-          targetMapId: fromPlan.id,
-          targetSpawnX: fCoord.spawnX,
-          targetSpawnY: fCoord.spawnY,
-          label: `Return to ${fromNode.name}`,
-        },
-        {
-          side: fromSide,
-          x: rToExit.x,
-          y: rToExit.y,
-          targetMapId: toPlan.id,
-          targetSpawnX: tCoord.spawnX,
-          targetSpawnY: tCoord.spawnY,
-          label: `Enter ${toNode.name}`,
-        },
-      ],
-    };
+      ];
+
+      if (ci === 0 && (route.seed % 8 === 0 || routeIdx % 8 === 7)) {
+        routePois.push({
+          id: `${route.id}-secret`,
+          name: `Hidden Stone Niche (${route.name})`,
+          kind: "secret",
+          x: clampInt(Math.round(rw * 0.64), 10, rw - 10, Math.floor(rw / 2)),
+          y: clampInt(Math.round(rh * 0.24), 10, rh - 10, Math.floor(rh / 4)),
+          description:
+            "A mossy, half-buried surveyor's box tucked off the main road behind bramble and split stone.",
+          secretKey: `secret-${route.id}`,
+        });
+      }
+
+      mapPlans[chunkId] = {
+        id: chunkId,
+        name: chunkCount > 1 ? `${route.name} (${ci + 1}/${chunkCount})` : route.name,
+        parentId: null,
+        atlasNodeId: fromNode.id,
+        kind: "route",
+        biome: route.biome,
+        biomeTheme: themeForBiome(route.biome),
+        width: rw,
+        height: rh,
+        seed: route.seed + ci * 13,
+        generatorVersion: GENERATOR_VERSION,
+        spawn: { x: entryOnChunk.spawnX, y: entryOnChunk.spawnY },
+        pois: routePois,
+        npcs: [],
+        exits: [
+          {
+            side: toSide,
+            x: entryOnChunk.x,
+            y: entryOnChunk.y,
+            targetMapId: prevMapId,
+            targetSpawnX: prevSpawn.spawnX,
+            targetSpawnY: prevSpawn.spawnY,
+            label: ci === 0 ? `Return to ${fromNode.name}` : `Back along ${route.name}`,
+            portalKind: "exit",
+            gateStatus: "open",
+          },
+          {
+            side: fromSide,
+            x: exitOnChunk.x,
+            y: exitOnChunk.y,
+            targetMapId: nextMapId,
+            targetSpawnX: nextSpawn.spawnX,
+            targetSpawnY: nextSpawn.spawnY,
+            label: ci === chunkCount - 1 ? `Enter ${toNode.name}` : `Continue along ${route.name}`,
+            portalKind: "exit",
+            gateStatus: "open",
+          },
+        ],
+      };
+    });
   });
 
   const lore: LoreEntry[] = nodes.map((n, idx) => ({
@@ -1240,24 +1546,40 @@ export function ensureNodeMapHydrated(
     const innId = `${node.id}-inn`;
     if (!nextPlans[innId]) {
       const hasInn = (existingPlan.buildings || []).some((b) => b.targetMapId === innId);
+      const baseBuildings = hasInn
+        ? existingPlan.buildings || []
+        : [
+            ...(existingPlan.buildings || []),
+            {
+              id: `${node.id}-inn-b`,
+              name: node.services[0] || `${node.name} Lodge`,
+              x: 4,
+              y: 3,
+              w: 6,
+              h: 4,
+              targetMapId: innId,
+              doorOffsetX: 3,
+              prefabKind: "tavern" as const,
+            },
+          ];
+      const planned = planSettlementBuildings({
+        extId,
+        atlasNodeId: node.id,
+        nodeName: node.name,
+        width: existingPlan.width,
+        height: existingPlan.height,
+        seed: existingPlan.seed,
+        biome: existingPlan.biome,
+        biomeTheme: existingPlan.biomeTheme || themeForBiome(existingPlan.biome),
+        spawn: existingPlan.spawn,
+        existingBuildings: baseBuildings,
+        minBuildings: 4,
+      });
       nextPlans[extId] = {
         ...existingPlan,
-        buildings: hasInn
-          ? existingPlan.buildings
-          : [
-              ...(existingPlan.buildings || []),
-              {
-                id: `${node.id}-inn-b`,
-                name: node.services[0] || `${node.name} Lodge`,
-                x: 5,
-                y: 3,
-                w: 6,
-                h: 4,
-                targetMapId: innId,
-                doorOffsetX: 3,
-              },
-            ],
+        buildings: planned.buildings,
       };
+      Object.assign(nextPlans, planned.companionInteriors);
       nextPlans[innId] = {
         id: innId,
         name: node.services[0] || `${node.name} Lodge`,
@@ -1265,6 +1587,7 @@ export function ensureNodeMapHydrated(
         atlasNodeId: node.id,
         kind: "interior",
         biome: "interior-tavern",
+        interiorTemplate: "tavern_taproom",
         width: 14,
         height: 11,
         seed: (existingPlan.seed % 10000) + 77,
@@ -1287,9 +1610,11 @@ export function ensureNodeMapHydrated(
             x: 7,
             y: 10,
             targetMapId: extId,
-            targetSpawnX: 8,
-            targetSpawnY: 8,
+            targetSpawnX: 7,
+            targetSpawnY: 7,
             label: `Step outside to ${node.name}`,
+            portalKind: "door",
+            gateStatus: "open",
           },
         ],
       };
@@ -1347,6 +1672,7 @@ export function deriveContinentFromWorld(world: WorldDefinition): ContinentGridD
       toPoiId: r.toId,
       name: r.name,
       danger: r.danger,
+      isSecret: r.isSecret,
     })),
     pois: world.atlasNodes.map((n, idx) => ({
       id: n.id,

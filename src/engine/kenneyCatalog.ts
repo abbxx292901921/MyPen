@@ -1,5 +1,6 @@
 import type {
   BiomeId,
+  CharacterPaperDoll,
   ContinentLandmark,
   ContinentTerrain,
   LandmarkStampKind,
@@ -128,38 +129,47 @@ interface BiomeAutoTileIds {
 export const MAP_BIOME_TILES: Record<Exclude<ContinentTerrain, "water">, BiomeAutoTileIds> = {
   sand: {
     threeByThree: [1, 2, 3, 16, 17, 18, 31, 32, 33],
-    innerCorners: [4, 5, 19, 20],
+    innerCorners: [20, 19, 5, 4],
     full: 17,
   },
   grass: {
     threeByThree: [6, 7, 8, 21, 22, 23, 36, 37, 38],
-    innerCorners: [9, 10, 24, 25],
+    innerCorners: [25, 24, 10, 9],
     full: 22,
   },
   stone: {
     threeByThree: [11, 12, 13, 26, 27, 28, 41, 42, 43],
-    innerCorners: [14, 15, 29, 30],
+    innerCorners: [30, 29, 15, 14],
     full: 27,
   },
   snow: {
     threeByThree: [61, 62, 63, 76, 77, 78, 91, 92, 93],
-    innerCorners: [64, 65, 79, 80],
+    innerCorners: [80, 79, 65, 64],
     full: 77,
   },
   dirt: {
     threeByThree: [66, 67, 68, 81, 82, 83, 96, 97, 98],
-    innerCorners: [69, 70, 84, 85],
+    innerCorners: [85, 84, 70, 69],
     full: 82,
   },
   autumn: {
     threeByThree: [71, 72, 73, 86, 87, 88, 101, 102, 103],
-    innerCorners: [74, 75, 89, 90],
+    innerCorners: [90, 89, 75, 74],
     full: 87,
   },
 };
 
 export const MAP_SEA_TILE_ID = 188;
 export const MAP_SHALLOW_TILE_ID = 187;
+export const MAP_RIPPLE_TILE_ID = 171;
+
+export const MAP_PIN_TILES = {
+  green: 136,
+  blue: 137,
+  red: 153,
+  gold: 154,
+  cream: 170,
+} as const;
 
 // Cardinal bitmask: N=1, E=2, S=4, W=8 -> exact yellowPath tile in mapPack_spritesheet.xml
 export const MAP_ROAD_BITMASK_TILES: Readonly<Record<number, number>> = {
@@ -182,18 +192,123 @@ export const MAP_ROAD_BITMASK_TILES: Readonly<Record<number, number>> = {
 };
 
 export const MAP_LANDMARK_TILES: Record<LandmarkStampKind, readonly number[]> = {
-  castle: [100, 99, 170, 50],
-  igloo: [94, 95],
-  trees: [131, 132, 133, 134, 135, 136],
-  crystals: [137, 44, 45],
-  mushrooms: [153, 154],
+  castle: [100, 59, 99],
+  igloo: [95, 94],
+  trees: [35, 40, 54, 55, 109, 110, 115],
+  crystals: [44, 45, 179],
+  mushrooms: [104, 105, 34, 39],
 };
+
+export interface ContinentLayerSpec {
+  tileId: number;
+  rect: SpriteRect;
+  quadrants?: readonly [number, number, number, number];
+}
 
 export interface ContinentTileDrawSpec {
   tileId: number;
   rect: SpriteRect;
+  quadrants?: readonly [number, number, number, number];
   underTileId?: number;
   underRect?: SpriteRect;
+  underSpecs?: ContinentLayerSpec[];
+}
+
+const BIOME_BLEND_RANK: Record<ContinentTerrain, number> = {
+  water: 0,
+  dirt: 1,
+  sand: 2,
+  grass: 3,
+  autumn: 4,
+  stone: 5,
+  snow: 6,
+};
+
+function computeLandLayerSpec(
+  layerBiome: Exclude<ContinentTerrain, "water">,
+  neighborAt: (tx: number, ty: number) => ContinentTerrain,
+  x: number,
+  y: number,
+): ContinentLayerSpec {
+  const rank = BIOME_BLEND_RANK[layerBiome];
+  const isLowerAt = (tx: number, ty: number) =>
+    BIOME_BLEND_RANK[neighborAt(tx, ty)] < rank;
+
+  const wN = isLowerAt(x, y - 1);
+  const wS = isLowerAt(x, y + 1);
+  const wW = isLowerAt(x - 1, y);
+  const wE = isLowerAt(x + 1, y);
+  const wNW = isLowerAt(x - 1, y - 1);
+  const wNE = isLowerAt(x + 1, y - 1);
+  const wSW = isLowerAt(x - 1, y + 1);
+  const wSE = isLowerAt(x + 1, y + 1);
+
+  const biomeSet = MAP_BIOME_TILES[layerBiome];
+  const qTL =
+    wN && wW
+      ? biomeSet.threeByThree[0]
+      : wN
+        ? biomeSet.threeByThree[1]
+        : wW
+          ? biomeSet.threeByThree[3]
+          : wNW
+            ? biomeSet.innerCorners[0]
+            : biomeSet.full;
+  const qTR =
+    wN && wE
+      ? biomeSet.threeByThree[2]
+      : wN
+        ? biomeSet.threeByThree[1]
+        : wE
+          ? biomeSet.threeByThree[5]
+          : wNE
+            ? biomeSet.innerCorners[1]
+            : biomeSet.full;
+  const qBL =
+    wS && wW
+      ? biomeSet.threeByThree[6]
+      : wS
+        ? biomeSet.threeByThree[7]
+        : wW
+          ? biomeSet.threeByThree[3]
+          : wSW
+            ? biomeSet.innerCorners[2]
+            : biomeSet.full;
+  const qBR =
+    wS && wE
+      ? biomeSet.threeByThree[8]
+      : wS
+        ? biomeSet.threeByThree[7]
+        : wE
+          ? biomeSet.threeByThree[5]
+          : wSE
+            ? biomeSet.innerCorners[3]
+            : biomeSet.full;
+
+  let tileId = biomeSet.full;
+  if (wN && wW) tileId = biomeSet.threeByThree[0];
+  else if (wN && wE) tileId = biomeSet.threeByThree[2];
+  else if (wS && wW) tileId = biomeSet.threeByThree[6];
+  else if (wS && wE) tileId = biomeSet.threeByThree[8];
+  else if (wN) tileId = biomeSet.threeByThree[1];
+  else if (wW) tileId = biomeSet.threeByThree[3];
+  else if (wE) tileId = biomeSet.threeByThree[5];
+  else if (wS) tileId = biomeSet.threeByThree[7];
+  else if (wNW) tileId = biomeSet.innerCorners[0];
+  else if (wNE) tileId = biomeSet.innerCorners[1];
+  else if (wSW) tileId = biomeSet.innerCorners[2];
+  else if (wSE) tileId = biomeSet.innerCorners[3];
+
+  const allSame = qTL === qTR && qTR === qBL && qBL === qBR;
+  if (allSame) {
+    return { tileId: qTL, rect: getMapPackRect(qTL) };
+  }
+
+  return {
+    tileId,
+    rect: getMapPackRect(tileId),
+    quadrants: [qTL, qTR, qBL, qBR] as const,
+  };
 }
 
 export function pickContinentTerrainTile(
@@ -206,7 +321,6 @@ export function pickContinentTerrainTile(
   const cell = terrain[y]?.[x] ?? "water";
 
   if (cell === "water") {
-    // Subtle shallow wave near coastline
     const touchesLand =
       (y > 0 && terrain[y - 1][x] !== "water") ||
       (y < height - 1 && terrain[y + 1][x] !== "water") ||
@@ -216,40 +330,130 @@ export function pickContinentTerrainTile(
     return { tileId, rect: getMapPackRect(tileId) };
   }
 
-  const isWaterAt = (tx: number, ty: number) =>
-    ty < 0 || ty >= height || tx < 0 || tx >= width ? true : terrain[ty][tx] === "water";
+  const selfRank = BIOME_BLEND_RANK[cell];
+  // Treat out-of-bounds as continuing the same landmass edge so open-edge continents bleed off-canvas cleanly
+  const neighborAt = (tx: number, ty: number): ContinentTerrain =>
+    ty < 0 || ty >= height || tx < 0 || tx >= width ? cell : (terrain[ty][tx] ?? "water");
 
-  const wN = isWaterAt(x, y - 1);
-  const wS = isWaterAt(x, y + 1);
-  const wW = isWaterAt(x - 1, y);
-  const wE = isWaterAt(x + 1, y);
+  const topSpec = computeLandLayerSpec(cell, neighborAt, x, y);
+  const fullTileId = MAP_BIOME_TILES[cell].full;
+  const needsUnder = Boolean(topSpec.quadrants) || topSpec.tileId !== fullTileId;
 
-  const biomeSet = MAP_BIOME_TILES[cell];
-  let tileId = biomeSet.full;
+  let underSpecs: ContinentLayerSpec[] | undefined;
+  let underTileId: number | undefined;
+  if (needsUnder) {
+    const lowerMap = new Map<number, ContinentTerrain>();
+    for (const [nx, ny] of [
+      [x, y - 1],
+      [x, y + 1],
+      [x - 1, y],
+      [x + 1, y],
+      [x - 1, y - 1],
+      [x + 1, y - 1],
+      [x - 1, y + 1],
+      [x + 1, y + 1],
+    ]) {
+      const nb = neighborAt(nx, ny);
+      const nbRank = BIOME_BLEND_RANK[nb];
+      if (nbRank < selfRank) {
+        lowerMap.set(nbRank, nb);
+      }
+    }
+    const orderedLower = Array.from(lowerMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, b]) => b);
 
-  // Map cardinal shoreline checks onto 3x3 auto-tile block [nw, n, ne, w, center, e, sw, s, se]
-  if (wN && wW) tileId = biomeSet.threeByThree[0];
-  else if (wN && wE) tileId = biomeSet.threeByThree[2];
-  else if (wS && wW) tileId = biomeSet.threeByThree[6];
-  else if (wS && wE) tileId = biomeSet.threeByThree[8];
-  else if (wN) tileId = biomeSet.threeByThree[1];
-  else if (wW) tileId = biomeSet.threeByThree[3];
-  else if (wE) tileId = biomeSet.threeByThree[5];
-  else if (wS) tileId = biomeSet.threeByThree[7];
-  else {
-    // Inner diagonal bay corners when all 4 cardinal neighbors are land
-    if (isWaterAt(x - 1, y - 1)) tileId = biomeSet.innerCorners[0];
-    else if (isWaterAt(x + 1, y - 1)) tileId = biomeSet.innerCorners[1];
-    else if (isWaterAt(x - 1, y + 1)) tileId = biomeSet.innerCorners[2];
-    else if (isWaterAt(x + 1, y + 1)) tileId = biomeSet.innerCorners[3];
+    if (orderedLower.length > 0) {
+      underSpecs = orderedLower.map((lb, idx) => {
+        if (lb === "water") {
+          return {
+            tileId: MAP_SHALLOW_TILE_ID,
+            rect: getMapPackRect(MAP_SHALLOW_TILE_ID),
+          };
+        }
+        if (idx === 0) {
+          const fid = MAP_BIOME_TILES[lb].full;
+          return { tileId: fid, rect: getMapPackRect(fid) };
+        }
+        return computeLandLayerSpec(lb, neighborAt, x, y);
+      });
+      underTileId = underSpecs[0].tileId;
+    }
   }
 
   return {
-    tileId,
-    rect: getMapPackRect(tileId),
-    underTileId: tileId !== biomeSet.full ? MAP_SHALLOW_TILE_ID : undefined,
-    underRect: tileId !== biomeSet.full ? getMapPackRect(MAP_SHALLOW_TILE_ID) : undefined,
+    tileId: topSpec.tileId,
+    rect: topSpec.rect,
+    quadrants: topSpec.quadrants,
+    underTileId,
+    underRect: underTileId ? getMapPackRect(underTileId) : undefined,
+    underSpecs,
   };
+}
+
+function drawContinentLayerSpec(
+  ctx: CanvasRenderingContext2D,
+  mapAtlas: CanvasImageSource,
+  layer: ContinentLayerSpec,
+  dx: number,
+  dy: number,
+  cellW: number,
+  cellH: number,
+): void {
+  if (!layer.quadrants) {
+    ctx.drawImage(
+      mapAtlas,
+      layer.rect.x,
+      layer.rect.y,
+      layer.rect.w,
+      layer.rect.h,
+      dx,
+      dy,
+      cellW,
+      cellH,
+    );
+    return;
+  }
+  const [qTL, qTR, qBL, qBR] = layer.quadrants;
+  const rTL = getMapPackRect(qTL);
+  const rTR = getMapPackRect(qTR);
+  const rBL = getMapPackRect(qBL);
+  const rBR = getMapPackRect(qBR);
+  const hw = cellW / 2;
+  const hh = cellH / 2;
+  ctx.drawImage(mapAtlas, rTL.x, rTL.y, 32, 32, dx, dy, hw, hh);
+  ctx.drawImage(mapAtlas, rTR.x + 32, rTR.y, 32, 32, dx + hw, dy, hw, hh);
+  ctx.drawImage(mapAtlas, rBL.x, rBL.y + 32, 32, 32, dx, dy + hh, hw, hh);
+  ctx.drawImage(mapAtlas, rBR.x + 32, rBR.y + 32, 32, 32, dx + hw, dy + hh, hw, hh);
+}
+
+export function drawContinentTerrainSpec(
+  ctx: CanvasRenderingContext2D,
+  mapAtlas: CanvasImageSource,
+  spec: ContinentTileDrawSpec,
+  dx: number,
+  dy: number,
+  cellW: number,
+  cellH: number,
+): void {
+  if (spec.underSpecs && spec.underSpecs.length > 0) {
+    for (const under of spec.underSpecs) {
+      drawContinentLayerSpec(ctx, mapAtlas, under, dx, dy, cellW, cellH);
+    }
+  } else if (spec.underRect) {
+    ctx.drawImage(
+      mapAtlas,
+      spec.underRect.x,
+      spec.underRect.y,
+      spec.underRect.w,
+      spec.underRect.h,
+      dx,
+      dy,
+      cellW,
+      cellH,
+    );
+  }
+  drawContinentLayerSpec(ctx, mapAtlas, spec, dx, dy, cellW, cellH);
 }
 
 export function pickContinentRoadTile(
@@ -294,48 +498,168 @@ export function rpgGridToRect(coord: GridCoord): SpriteRect {
 
 export const RPG_MANIFEST = {
   terrain: {
-    grass: { threeByThreeOrigin: { col: 2, row: 0 }, twoByTwoOrigin: { col: 0, row: 1 }, full: { col: 5, row: 1 } },
-    dirt: { threeByThreeOrigin: { col: 9, row: 0 }, twoByTwoOrigin: { col: 7, row: 1 }, full: { col: 12, row: 1 } },
-    water: { threeByThreeOrigin: { col: 2, row: 0 }, twoByTwoOrigin: { col: 0, row: 1 }, full: { col: 3, row: 1 } },
-    cobble: { threeByThreeOrigin: { col: 16, row: 0 }, twoByTwoOrigin: { col: 14, row: 1 }, full: { col: 19, row: 1 } },
-    wood_floor: { threeByThreeOrigin: { col: 23, row: 0 }, twoByTwoOrigin: { col: 21, row: 1 }, full: { col: 26, row: 1 } },
+    grass: {
+      threeByThreeOrigin: { col: 5, row: 0 },
+      twoByTwoOrigin: { col: 5, row: 0 },
+      full: { col: 5, row: 1 },
+      alt: { col: 5, row: 0 },
+    },
+    dirt: {
+      threeByThreeOrigin: { col: 7, row: 9 },
+      twoByTwoOrigin: { col: 7, row: 9 },
+      full: { col: 8, row: 10 },
+    },
+    water: {
+      threeByThreeOrigin: { col: 2, row: 0 },
+      twoByTwoOrigin: { col: 2, row: 0 },
+      full: { col: 3, row: 1 },
+    },
+    cobble: {
+      threeByThreeOrigin: { col: 3, row: 25 },
+      twoByTwoOrigin: { col: 3, row: 25 },
+      full: { col: 4, row: 26 },
+      alt: { col: 32, row: 12 },
+    },
+    wood_floor: {
+      threeByThreeOrigin: { col: 0, row: 25 },
+      twoByTwoOrigin: { col: 0, row: 25 },
+      full: { col: 1, row: 26 },
+      bridge: { col: 8, row: 2 },
+    },
+    sandstone_floor: {
+      threeByThreeOrigin: { col: 6, row: 25 },
+      full: { col: 7, row: 26 },
+    },
+    slate_floor: {
+      full: { col: 32, row: 12 },
+    },
+    red_rug: {
+      threeByThreeOrigin: { col: 10, row: 19 },
+      full: { col: 11, row: 20 },
+    },
+    blue_rug: {
+      threeByThreeOrigin: { col: 10, row: 22 },
+      full: { col: 11, row: 23 },
+    },
   },
   buildings: {
     oak: {
-      wall: { col: 16, row: 10 },
-      roof: { col: 20, row: 21 },
-      door: { col: 15, row: 10 },
-      window: { col: 16, row: 10 },
+      wall: { col: 15, row: 15 },
+      window: { col: 44, row: 2 },
+      door: { col: 32, row: 0 },
+      roof: { col: 18, row: 21 },
+      roofNw: { col: 17, row: 21 },
+      roofN: { col: 18, row: 21 },
+      roofNe: { col: 19, row: 21 },
+      roofW: { col: 17, row: 22 },
+      roofMid: { col: 18, row: 22 },
+      roofE: { col: 19, row: 22 },
+      roofSw: { col: 17, row: 23 },
+      roofS: { col: 18, row: 23 },
+      roofSe: { col: 19, row: 23 },
+    },
+    timber: {
+      wall: { col: 35, row: 15 },
+      window: { col: 46, row: 2 },
+      door: { col: 33, row: 0 },
+      roof: { col: 25, row: 21 },
+      roofNw: { col: 24, row: 21 },
+      roofN: { col: 25, row: 21 },
+      roofNe: { col: 26, row: 21 },
+      roofW: { col: 24, row: 22 },
+      roofMid: { col: 25, row: 22 },
+      roofE: { col: 26, row: 22 },
+      roofSw: { col: 24, row: 23 },
+      roofS: { col: 25, row: 23 },
+      roofSe: { col: 26, row: 23 },
     },
     stone: {
-      wall: { col: 21, row: 21 },
-      roof: { col: 22, row: 21 },
-      door: { col: 23, row: 21 },
-      window: { col: 24, row: 21 },
+      wall: { col: 21, row: 15 },
+      window: { col: 47, row: 2 },
+      door: { col: 34, row: 0 },
+      roof: { col: 32, row: 21 },
+      roofNw: { col: 31, row: 21 },
+      roofN: { col: 32, row: 21 },
+      roofNe: { col: 33, row: 21 },
+      roofW: { col: 31, row: 22 },
+      roofMid: { col: 32, row: 22 },
+      roofE: { col: 33, row: 22 },
+      roofSw: { col: 31, row: 23 },
+      roofS: { col: 32, row: 23 },
+      roofSe: { col: 33, row: 23 },
+    },
+    slate: {
+      wall: { col: 28, row: 15 },
+      window: { col: 45, row: 2 },
+      door: { col: 36, row: 0 },
+      roof: { col: 39, row: 21 },
+      roofNw: { col: 38, row: 21 },
+      roofN: { col: 39, row: 21 },
+      roofNe: { col: 40, row: 21 },
+      roofW: { col: 38, row: 22 },
+      roofMid: { col: 39, row: 22 },
+      roofE: { col: 40, row: 22 },
+      roofSw: { col: 38, row: 23 },
+      roofS: { col: 39, row: 23 },
+      roofSe: { col: 40, row: 23 },
     },
   },
   props: {
-    bar_counter: { col: 29, row: 0 },
-    table: { col: 25, row: 0 },
-    stool: { col: 28, row: 0 },
-    mug: { col: 32, row: 0 },
-    barrel: { col: 30, row: 0 },
-    bed: { col: 44, row: 2 },
-    fireplace: { col: 51, row: 11 },
-    rug: { col: 11, row: 17 },
-    tree: { col: 10, row: 7 },
-    lamp: { col: 33, row: 2 },
+    bar_counter: { col: 11, row: 4 },
+    table: { col: 19, row: 6 },
+    table_round: { col: 52, row: 27 },
+    stool: { col: 18, row: 6 },
+    stool_alt: { col: 51, row: 27 },
+    bed: { col: 12, row: 3 },
+    bed_alt: { col: 12, row: 1 },
+    hearth: { col: 54, row: 8 },
+    shelf: { col: 43, row: 12 },
+    stair_up_stone: { col: 29, row: 18 },
+    stair_down_stone: { col: 30, row: 18 },
+    stair_up_wood: { col: 36, row: 18 },
+    stair_down_wood: { col: 37, row: 18 },
+    ladder_up: { col: 42, row: 22 },
+    ladder_down: { col: 41, row: 22 },
+    barrel: { col: 41, row: 10 },
+    tree: { col: 13, row: 9 },
+    treeAutumn: { col: 14, row: 9 },
+    treePine: { col: 15, row: 9 },
+    bush: { col: 26, row: 11 },
+    lamp: { col: 51, row: 17 },
+    shrine: { col: 40, row: 8 },
   },
   ruins: {
-    ash: { col: 12, row: 1 },
-    brokenWall: { col: 21, row: 21 },
-    rubble: { col: 29, row: 5 },
+    ash: { col: 8, row: 10 },
+    brokenWall: { col: 21, row: 15 },
+    rubble: { col: 51, row: 11 },
   },
 } as const;
+
+export type RpgBuildingKey = keyof typeof RPG_MANIFEST.buildings;
+
+export function resolveRpgBuildingKey(
+  style: string | null | undefined,
+  biome: BiomeId,
+): RpgBuildingKey {
+  if (style === "timber") return "timber";
+  if (style === "sandstone") return "oak";
+  if (style === "light_stone") return "stone";
+  if (style === "slate") return "slate";
+  if (biome === "interior-stone" || biome === "overlook") return "stone";
+  if (biome === "harbor") return "slate";
+  return "timber";
+}
 
 export interface RpgTileDrawSpec {
   baseRect: SpriteRect;
   overlayRect?: SpriteRect;
+  overlayWindowRect?: SpriteRect;
+}
+
+export interface RpgDrawOptions {
+  buildingStyle?: string | null;
+  buildingStyleGrid?: (string | null)[][];
+  windowMask?: boolean[][];
 }
 
 export function pickRpgTileDrawSpec(
@@ -344,73 +668,100 @@ export function pickRpgTileDrawSpec(
   x: number,
   y: number,
   biome: BiomeId,
+  options?: RpgDrawOptions,
 ): RpgTileDrawSpec {
   const height = tiles.length;
   const width = tiles[0]?.length || 0;
-  const isStoneBiome = biome === "interior-stone" || biome === "harbor" || biome === "overlook";
+  const isStoneBiome =
+    biome === "interior-stone" || biome === "harbor" || biome === "overlook";
   const isInterior = biome.startsWith("interior-");
-  const buildingStyle = isStoneBiome ? RPG_MANIFEST.buildings.stone : RPG_MANIFEST.buildings.oak;
+  const cellStyle = options?.buildingStyleGrid?.[y]?.[x] ?? options?.buildingStyle;
+  const styleKey = resolveRpgBuildingKey(cellStyle, biome);
+  const buildingStyle = RPG_MANIFEST.buildings[styleKey];
 
-  const groundCoord = isStoneBiome
-    ? RPG_MANIFEST.terrain.cobble.full
-    : isInterior
-      ? RPG_MANIFEST.terrain.wood_floor.full
+  const interiorFloorCoord =
+    biome === "interior-stone"
+      ? RPG_MANIFEST.terrain.cobble.full
+      : biome === "interior-shop"
+        ? RPG_MANIFEST.terrain.wood_floor.full
+        : RPG_MANIFEST.terrain.wood_floor.full;
+
+  const groundCoord = isInterior
+    ? interiorFloorCoord
+    : isStoneBiome
+      ? RPG_MANIFEST.terrain.cobble.full
       : RPG_MANIFEST.terrain.grass.full;
   const groundRect = rpgGridToRect(groundCoord);
+  const hashCell = ((x * 73856093) ^ (y * 19349663)) >>> 0;
 
   if (tile === "grass") {
-    return { baseRect: rpgGridToRect(RPG_MANIFEST.terrain.grass.full) };
+    return {
+      baseRect: rpgGridToRect(
+        hashCell % 7 === 0
+          ? RPG_MANIFEST.terrain.grass.alt
+          : RPG_MANIFEST.terrain.grass.full,
+      ),
+    };
   }
   if (tile === "floor") {
     return {
       baseRect: rpgGridToRect(
-        isStoneBiome
-          ? RPG_MANIFEST.terrain.cobble.full
+        biome === "interior-stone"
+          ? hashCell % 5 === 0
+            ? RPG_MANIFEST.terrain.cobble.alt
+            : RPG_MANIFEST.terrain.cobble.full
           : RPG_MANIFEST.terrain.wood_floor.full,
       ),
     };
   }
-  if (tile === "road") {
-    const tSpec =
-      biome === "harbor" || biome === "overlook"
-        ? RPG_MANIFEST.terrain.cobble
-        : RPG_MANIFEST.terrain.dirt;
-    // 3x3 auto-tile road edges against surrounding non-road tiles
+  if (tile === "rug") {
+    const rSpec =
+      biome === "interior-stone"
+        ? RPG_MANIFEST.terrain.blue_rug
+        : RPG_MANIFEST.terrain.red_rug;
+    const isRug = (tx: number, ty: number) =>
+      ty >= 0 && ty < height && tx >= 0 && tx < width && tiles[ty][tx] === "rug";
+    const n = isRug(x, y - 1);
+    const s = isRug(x, y + 1);
+    const w = isRug(x - 1, y);
+    const e = isRug(x + 1, y);
+    const ox = !w ? 0 : !e ? 2 : 1;
+    const oy = !n ? 0 : !s ? 2 : 1;
+    return {
+      baseRect: groundRect,
+      overlayRect: rpgGridToRect({
+        col: rSpec.threeByThreeOrigin.col + ox,
+        row: rSpec.threeByThreeOrigin.row + oy,
+      }),
+    };
+  }
+  if (tile === "road" || tile === "path") {
+    const useCobble = biome === "harbor" || biome === "overlook";
+    if (useCobble && tile === "road") {
+      return {
+        baseRect: rpgGridToRect(
+          hashCell % 4 === 0
+            ? RPG_MANIFEST.terrain.cobble.alt
+            : RPG_MANIFEST.terrain.cobble.full,
+        ),
+      };
+    }
+    const tSpec = RPG_MANIFEST.terrain.dirt;
     const same = (tx: number, ty: number) =>
       ty >= 0 && ty < height && tx >= 0 && tx < width
-        ? tiles[ty][tx] === "road" || tiles[ty][tx] === "exit" || tiles[ty][tx] === "door"
+        ? tiles[ty][tx] === "road" ||
+          tiles[ty][tx] === "path" ||
+          tiles[ty][tx] === "exit" ||
+          tiles[ty][tx] === "door" ||
+          tiles[ty][tx] === "bridge"
         : true;
     const n = same(x, y - 1);
     const s = same(x, y + 1);
     const w = same(x - 1, y);
     const e = same(x + 1, y);
-    let ox = 1;
-    let oy = 1;
-    if (!n && !w) {
-      ox = 0;
-      oy = 0;
-    } else if (!n && !e) {
-      ox = 2;
-      oy = 0;
-    } else if (!s && !w) {
-      ox = 0;
-      oy = 2;
-    } else if (!s && !e) {
-      ox = 2;
-      oy = 2;
-    } else if (!n) {
-      ox = 1;
-      oy = 0;
-    } else if (!s) {
-      ox = 1;
-      oy = 2;
-    } else if (!w) {
-      ox = 0;
-      oy = 1;
-    } else if (!e) {
-      ox = 2;
-      oy = 1;
-    } else {
+    const ox = !w ? 0 : !e ? 2 : 1;
+    const oy = !n ? 0 : !s ? 2 : 1;
+    if (n && s && w && e) {
       return { baseRect: rpgGridToRect(tSpec.full) };
     }
     return {
@@ -422,41 +773,130 @@ export function pickRpgTileDrawSpec(
     };
   }
   if (tile === "water") {
-    return { baseRect: rpgGridToRect(RPG_MANIFEST.terrain.water.full) };
+    const isWaterLike = (tx: number, ty: number) => {
+      if (tx < 0 || ty < 0 || tx >= width || ty >= height) return true;
+      const nb = tiles[ty][tx];
+      return nb === "water" || nb === "bridge" || nb === "dock";
+    };
+    const wN = isWaterLike(x, y - 1);
+    const wS = isWaterLike(x, y + 1);
+    const wW = isWaterLike(x - 1, y);
+    const wE = isWaterLike(x + 1, y);
+    if (wN && wS && wW && wE) {
+      return { baseRect: rpgGridToRect(RPG_MANIFEST.terrain.water.full) };
+    }
+    const ox = !wW ? 0 : !wE ? 2 : 1;
+    const oy = !wN ? 0 : !wS ? 2 : 1;
+    const wSpec = RPG_MANIFEST.terrain.water;
+    return {
+      baseRect: rpgGridToRect(RPG_MANIFEST.terrain.grass.full),
+      overlayRect: rpgGridToRect({
+        col: wSpec.threeByThreeOrigin.col + ox,
+        row: wSpec.threeByThreeOrigin.row + oy,
+      }),
+    };
   }
   if (tile === "bridge" || tile === "dock") {
     return {
       baseRect: rpgGridToRect(RPG_MANIFEST.terrain.water.full),
-      overlayRect: rpgGridToRect(RPG_MANIFEST.terrain.wood_floor.full),
+      overlayRect: rpgGridToRect(RPG_MANIFEST.terrain.wood_floor.bridge),
     };
   }
   if (tile === "wall") {
+    const hasWindow = Boolean(options?.windowMask?.[y]?.[x]);
     return {
-      baseRect: groundRect,
-      overlayRect: rpgGridToRect(buildingStyle.wall),
+      baseRect: rpgGridToRect(buildingStyle.wall),
+      overlayWindowRect: hasWindow ? rpgGridToRect(buildingStyle.window) : undefined,
     };
   }
   if (tile === "roof") {
+    const sameRoof = (tx: number, ty: number) => {
+      if (tx < 0 || ty < 0 || tx >= width || ty >= height) return false;
+      if (tiles[ty][tx] !== "roof") return false;
+      const nbStyle = options?.buildingStyleGrid?.[ty]?.[tx];
+      const curStyle = options?.buildingStyleGrid?.[y]?.[x];
+      if (curStyle && nbStyle && curStyle !== nbStyle) return false;
+      return true;
+    };
+    const rUp = sameRoof(x, y - 1);
+    const rDown = sameRoof(x, y + 1);
+    const rLeft = sameRoof(x - 1, y);
+    const rRight = sameRoof(x + 1, y);
+    let roofCoord: GridCoord = buildingStyle.roofMid;
+    if (!rUp && !rLeft) roofCoord = buildingStyle.roofNw;
+    else if (!rUp && !rRight) roofCoord = buildingStyle.roofNe;
+    else if (!rUp) roofCoord = buildingStyle.roofN;
+    else if (!rDown && !rLeft) roofCoord = buildingStyle.roofSw;
+    else if (!rDown && !rRight) roofCoord = buildingStyle.roofSe;
+    else if (!rDown) roofCoord = buildingStyle.roofS;
+    else if (!rLeft) roofCoord = buildingStyle.roofW;
+    else if (!rRight) roofCoord = buildingStyle.roofE;
     return {
       baseRect: groundRect,
-      overlayRect: rpgGridToRect(buildingStyle.roof),
+      overlayRect: rpgGridToRect(roofCoord),
     };
   }
   if (tile === "door" || tile === "exit") {
     return {
-      baseRect: rpgGridToRect(RPG_MANIFEST.terrain.dirt.full),
-      overlayRect: rpgGridToRect(buildingStyle.door),
+      baseRect: isInterior ? groundRect : rpgGridToRect(RPG_MANIFEST.terrain.dirt.full),
+      overlayRect: tile === "door" ? rpgGridToRect(buildingStyle.door) : undefined,
     };
   }
-  if (tile === "tree") {
+  if (tile === "stair_up") {
+    return {
+      baseRect: groundRect,
+      overlayRect: rpgGridToRect(
+        isStoneBiome
+          ? RPG_MANIFEST.props.stair_up_stone
+          : RPG_MANIFEST.props.stair_up_wood,
+      ),
+    };
+  }
+  if (tile === "stair_down") {
+    return {
+      baseRect: groundRect,
+      overlayRect: rpgGridToRect(
+        isStoneBiome
+          ? RPG_MANIFEST.props.stair_down_stone
+          : RPG_MANIFEST.props.stair_down_wood,
+      ),
+    };
+  }
+  if (tile === "ladder_up") {
+    return {
+      baseRect: groundRect,
+      overlayRect: rpgGridToRect(RPG_MANIFEST.props.ladder_up),
+    };
+  }
+  if (tile === "ladder_down") {
+    return {
+      baseRect: groundRect,
+      overlayRect: rpgGridToRect(RPG_MANIFEST.props.ladder_down),
+    };
+  }
+  if (tile === "tree" || tile === "tree_small") {
+    const treeCoord =
+      biome === "wooded-causeway" || biome === "wooded-clearing"
+        ? hashCell % 3 === 0
+          ? RPG_MANIFEST.props.treePine
+          : RPG_MANIFEST.props.tree
+        : hashCell % 5 === 0
+          ? RPG_MANIFEST.props.treeAutumn
+          : RPG_MANIFEST.props.tree;
     return {
       baseRect: rpgGridToRect(RPG_MANIFEST.terrain.grass.full),
-      overlayRect: rpgGridToRect(RPG_MANIFEST.props.tree),
+      overlayRect: rpgGridToRect(treeCoord),
     };
   }
   if (tile === "bush") {
     return {
       baseRect: rpgGridToRect(RPG_MANIFEST.terrain.grass.full),
+      overlayRect: rpgGridToRect(RPG_MANIFEST.props.bush),
+    };
+  }
+  if (tile === "rubble" || tile === "rock") {
+    return {
+      baseRect: groundRect,
       overlayRect: rpgGridToRect(RPG_MANIFEST.ruins.rubble),
     };
   }
@@ -469,7 +909,37 @@ export function pickRpgTileDrawSpec(
   if (tile === "table") {
     return {
       baseRect: groundRect,
-      overlayRect: rpgGridToRect(RPG_MANIFEST.props.table),
+      overlayRect: rpgGridToRect(
+        hashCell % 2 === 0 ? RPG_MANIFEST.props.table : RPG_MANIFEST.props.table_round,
+      ),
+    };
+  }
+  if (tile === "stool") {
+    return {
+      baseRect: groundRect,
+      overlayRect: rpgGridToRect(
+        hashCell % 2 === 0 ? RPG_MANIFEST.props.stool : RPG_MANIFEST.props.stool_alt,
+      ),
+    };
+  }
+  if (tile === "bed") {
+    return {
+      baseRect: groundRect,
+      overlayRect: rpgGridToRect(
+        hashCell % 2 === 0 ? RPG_MANIFEST.props.bed : RPG_MANIFEST.props.bed_alt,
+      ),
+    };
+  }
+  if (tile === "hearth") {
+    return {
+      baseRect: groundRect,
+      overlayRect: rpgGridToRect(RPG_MANIFEST.props.hearth),
+    };
+  }
+  if (tile === "shelf") {
+    return {
+      baseRect: groundRect,
+      overlayRect: rpgGridToRect(RPG_MANIFEST.props.shelf),
     };
   }
   if (tile === "lamp") {
@@ -478,10 +948,9 @@ export function pickRpgTileDrawSpec(
       overlayRect: rpgGridToRect(RPG_MANIFEST.props.lamp),
     };
   }
-  // shrine / fallback
   return {
     baseRect: groundRect,
-    overlayRect: rpgGridToRect(RPG_MANIFEST.props.fireplace),
+    overlayRect: rpgGridToRect(RPG_MANIFEST.props.shrine),
   };
 }
 
@@ -498,22 +967,34 @@ export interface CharRegistryEntry {
   sprite: GridCoord;
 }
 
+export const PAPER_DOLL_LAYERS: readonly CharLayerName[] = [
+  "baseBody",
+  "pants",
+  "armor",
+  "head",
+  "weapon",
+  "shield",
+];
+
 export const CHAR_BASE_BODIES: readonly CharRegistryEntry[] = [
   { id: "human_light", name: "Light skin", layer: "baseBody", tags: ["humanoid"], sprite: { col: 0, row: 0 } },
-  { id: "human_light_alt", name: "Light skin · alternate", layer: "baseBody", tags: ["humanoid"], sprite: { col: 1, row: 0 } },
+  { id: "human_light_alt", name: "Warm light skin", layer: "baseBody", tags: ["humanoid"], sprite: { col: 1, row: 0 } },
   { id: "human_brown", name: "Brown skin", layer: "baseBody", tags: ["humanoid"], sprite: { col: 0, row: 2 } },
-  { id: "human_brown_alt", name: "Brown skin · alternate", layer: "baseBody", tags: ["humanoid"], sprite: { col: 1, row: 2 } },
+  { id: "human_brown_alt", name: "Deep brown skin", layer: "baseBody", tags: ["humanoid"], sprite: { col: 1, row: 2 } },
   { id: "goblin_green", name: "Green goblin", layer: "baseBody", tags: ["goblinoid"], sprite: { col: 0, row: 3 } },
-  { id: "goblin_green_alt", name: "Green goblin · alternate", layer: "baseBody", tags: ["goblinoid"], sprite: { col: 1, row: 3 } },
+  { id: "goblin_green_alt", name: "Olive goblin", layer: "baseBody", tags: ["goblinoid"], sprite: { col: 1, row: 3 } },
 ];
 
 export const CHAR_ITEMS: readonly CharRegistryEntry[] = [
-  // Pants
+  // Pants (col 3 verified full 28px trousers at y=13..15)
   { id: "pants_charcoal", name: "Charcoal trousers", layer: "pants", tags: ["cloth", "dark"], sprite: { col: 3, row: 0 } },
   { id: "pants_brown", name: "Brown trousers", layer: "pants", tags: ["cloth", "leather"], sprite: { col: 3, row: 1 } },
   { id: "pants_gray", name: "Gray trousers", layer: "pants", tags: ["cloth"], sprite: { col: 3, row: 2 } },
-  { id: "pants_teal", name: "Teal trousers", layer: "pants", tags: ["cloth"], sprite: { col: 3, row: 4 } },
-  { id: "pants_traveler", name: "Traveler wraps", layer: "pants", tags: ["leather", "light"], sprite: { col: 3, row: 9 } },
+  { id: "pants_traveler", name: "Traveler trousers", layer: "pants", tags: ["leather", "light"], sprite: { col: 3, row: 3 } },
+  { id: "pants_rust", name: "Rust trousers", layer: "pants", tags: ["cloth"], sprite: { col: 3, row: 5 } },
+  { id: "pants_teal", name: "Teal trousers", layer: "pants", tags: ["cloth"], sprite: { col: 3, row: 6 } },
+  { id: "pants_plum", name: "Plum trousers", layer: "pants", tags: ["cloth", "arcane"], sprite: { col: 3, row: 7 } },
+  { id: "pants_moss", name: "Moss trousers", layer: "pants", tags: ["cloth"], sprite: { col: 3, row: 8 } },
   // Armor
   { id: "tunic_rust", name: "Rust tunic", layer: "armor", tags: ["cloth", "light"], sprite: { col: 6, row: 0 } },
   { id: "tunic_teal", name: "Teal tunic", layer: "armor", tags: ["cloth", "light"], sprite: { col: 10, row: 0 } },
@@ -522,19 +1003,22 @@ export const CHAR_ITEMS: readonly CharRegistryEntry[] = [
   { id: "armor_leather", name: "Leather armor", layer: "armor", tags: ["leather", "medium"], sprite: { col: 6, row: 4 } },
   { id: "armor_chain", name: "Chain armor", layer: "armor", tags: ["chain", "heavy"], sprite: { col: 10, row: 4 } },
   { id: "armor_plate", name: "Plate armor", layer: "armor", tags: ["plate", "heavy"], sprite: { col: 12, row: 4 } },
-  { id: "armor_dark_leather", name: "Dark leather armor", layer: "armor", tags: ["leather", "medium", "dark"], sprite: { col: 14, row: 5 } },
+  { id: "armor_dark_leather", name: "Dark leather coat", layer: "armor", tags: ["leather", "medium", "dark"], sprite: { col: 14, row: 5 } },
   // Head
   { id: "hair_brown_short", name: "Short brown hair", layer: "head", tags: ["hair"], sprite: { col: 19, row: 0 } },
   { id: "hair_black_long", name: "Long black hair", layer: "head", tags: ["hair", "dark"], sprite: { col: 24, row: 4 } },
   { id: "cap_brown", name: "Brown cap", layer: "head", tags: ["hat", "cloth"], sprite: { col: 28, row: 8 } },
   { id: "helmet_iron", name: "Iron helmet", layer: "head", tags: ["helmet", "plate", "heavy"], sprite: { col: 28, row: 6 } },
+  { id: "helmet_dark", name: "Dark helmet", layer: "head", tags: ["helmet", "plate", "dark"], sprite: { col: 29, row: 6 } },
   { id: "wizard_hat_blue", name: "Blue wizard hat", layer: "head", tags: ["hat", "arcane"], sprite: { col: 29, row: 8 } },
+  { id: "wizard_hat_purple", name: "Purple wizard hat", layer: "head", tags: ["hat", "arcane"], sprite: { col: 30, row: 8 } },
   { id: "hood_green", name: "Green hood", layer: "head", tags: ["hood", "cloth"], sprite: { col: 31, row: 7 } },
   { id: "hood_gray", name: "Gray hood", layer: "head", tags: ["hood", "cloth", "dark"], sprite: { col: 29, row: 7 } },
-  // Weapon
+  // Weapon (distinct verified coords)
   { id: "sword_iron", name: "Iron sword", layer: "weapon", tags: ["sword", "medium"], sprite: { col: 44, row: 6 } },
+  { id: "broadsword_iron", name: "Broadsword", layer: "weapon", tags: ["sword", "heavy"], sprite: { col: 47, row: 1 } },
   { id: "bow_wood", name: "Wooden bow", layer: "weapon", tags: ["bow", "wood", "light"], sprite: { col: 52, row: 0 } },
-  { id: "dagger_iron", name: "Iron dagger", layer: "weapon", tags: ["dagger", "light"], sprite: { col: 44, row: 6 } },
+  { id: "dagger_iron", name: "Iron dagger", layer: "weapon", tags: ["dagger", "light"], sprite: { col: 44, row: 9 } },
   { id: "staff_arcane", name: "Arcane staff", layer: "weapon", tags: ["staff", "arcane"], sprite: { col: 42, row: 2 } },
   { id: "hammer_iron", name: "Iron warhammer", layer: "weapon", tags: ["hammer", "heavy"], sprite: { col: 50, row: 5 } },
   // Shield
@@ -542,6 +1026,87 @@ export const CHAR_ITEMS: readonly CharRegistryEntry[] = [
   { id: "shield_kite_steel", name: "Steel kite shield", layer: "shield", tags: ["shield", "heavy"], sprite: { col: 38, row: 2 } },
   { id: "shield_round_teal", name: "Round teal shield", layer: "shield", tags: ["shield", "arcane"], sprite: { col: 37, row: 6 } },
 ];
+
+export const DEFAULT_PAPER_DOLL: CharacterPaperDoll = {
+  baseBodyId: "human_light",
+  pantsId: "pants_traveler",
+  armorId: "armor_dark_leather",
+  headId: "hood_gray",
+  weaponId: "dagger_iron",
+  shieldId: null,
+};
+
+export function getPaperDollOptions(layer: CharLayerName): readonly CharRegistryEntry[] {
+  if (layer === "baseBody") return CHAR_BASE_BODIES;
+  return CHAR_ITEMS.filter((item) => item.layer === layer);
+}
+
+export function sanitizePaperDoll(
+  raw: unknown,
+  fallback: CharacterPaperDoll = DEFAULT_PAPER_DOLL,
+): CharacterPaperDoll {
+  const r =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const pickValid = (
+    id: unknown,
+    layer: CharLayerName,
+    defId: string,
+  ): string => {
+    const pool = getPaperDollOptions(layer);
+    if (typeof id === "string" && pool.some((e) => e.id === id)) return id;
+    return pool.some((e) => e.id === defId) ? defId : pool[0].id;
+  };
+  const pickOptional = (
+    id: unknown,
+    layer: "weapon" | "shield",
+    defId: string | null,
+  ): string | null => {
+    if (id === null || id === "") return null;
+    const pool = getPaperDollOptions(layer);
+    if (typeof id === "string") {
+      return pool.some((e) => e.id === id) ? id : defId;
+    }
+    return defId;
+  };
+  return {
+    baseBodyId: pickValid(r.baseBodyId, "baseBody", fallback.baseBodyId),
+    pantsId: pickValid(r.pantsId, "pants", fallback.pantsId),
+    armorId: pickValid(r.armorId, "armor", fallback.armorId),
+    headId: pickValid(r.headId, "head", fallback.headId),
+    weaponId: pickOptional(r.weaponId, "weapon", fallback.weaponId),
+    shieldId: pickOptional(r.shieldId, "shield", fallback.shieldId),
+  };
+}
+
+export function randomizePaperDoll(seed = Date.now()): CharacterPaperDoll {
+  let s = (Math.floor(seed) >>> 0) || 1;
+  const nextInt = (max: number) => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s % max;
+  };
+  const bodies = getPaperDollOptions("baseBody");
+  const pants = getPaperDollOptions("pants");
+  const armor = getPaperDollOptions("armor");
+  const head = getPaperDollOptions("head");
+  const weaponOpts: Array<string | null> = [
+    ...getPaperDollOptions("weapon").map((x) => x.id),
+    null,
+  ];
+  const shieldOpts: Array<string | null> = [
+    null,
+    ...getPaperDollOptions("shield").map((x) => x.id),
+  ];
+  return {
+    baseBodyId: bodies[nextInt(bodies.length)].id,
+    pantsId: pants[nextInt(pants.length)].id,
+    armorId: armor[nextInt(armor.length)].id,
+    headId: head[nextInt(head.length)].id,
+    weaponId: weaponOpts[nextInt(weaponOpts.length)],
+    shieldId: shieldOpts[nextInt(shieldOpts.length)],
+  };
+}
 
 export interface CharacterSpriteStack {
   roleKey: "knight" | "rogue" | "wizard" | "tavern_brawler" | "goblin" | "villager";
@@ -573,7 +1138,7 @@ export function inferCharacterRole(
 ): CharacterSpriteStack["roleKey"] {
   const s = String(roleOrArchetype || "").toLowerCase();
   if (/knight|guard|paladin|soldier|watch|warden|captain/.test(s)) return "knight";
-  if (/wizard|mage|scholar|archivist|keeper|mage|witch|sorcerer|cler|monk/.test(s)) {
+  if (/wizard|mage|scholar|archivist|keeper|witch|sorcerer|cler|monk/.test(s)) {
     return "wizard";
   }
   if (/rogue|courier|scout|broker|thief|ranger|smuggler|investigator|surveyor/.test(s)) {
@@ -584,11 +1149,33 @@ export function inferCharacterRole(
   return "villager";
 }
 
-export function selectCharacterSpriteLayers(
+export function buildPaperDollSpriteStack(
+  paperDoll: CharacterPaperDoll,
+  roleKey: CharacterSpriteStack["roleKey"] = "rogue",
+): CharacterSpriteStack {
+  const clean = sanitizePaperDoll(paperDoll);
+  const layers: CharacterSpriteStack["layers"] = [];
+  const pushEntry = (layer: CharLayerName, id: string | null) => {
+    if (!id) return;
+    const entry = getPaperDollOptions(layer).find((e) => e.id === id);
+    if (entry) {
+      layers.push({ layer, id: entry.id, rect: charGridToRect(entry.sprite) });
+    }
+  };
+  pushEntry("baseBody", clean.baseBodyId);
+  pushEntry("pants", clean.pantsId);
+  pushEntry("armor", clean.armorId);
+  pushEntry("head", clean.headId);
+  pushEntry("weapon", clean.weaponId);
+  pushEntry("shield", clean.shieldId);
+  return { roleKey, layers };
+}
+
+export function selectNpcPaperDoll(
   roleOrArchetype: string,
   seedKey: string,
   equipmentNames: string[] = [],
-): CharacterSpriteStack {
+): CharacterPaperDoll {
   const roleKey = inferCharacterRole(roleOrArchetype);
   const hash = stableHash(`${roleKey}:${seedKey}`);
   const equipText = equipmentNames.join(" ").toLowerCase();
@@ -635,21 +1222,26 @@ export function selectCharacterSpriteLayers(
     shieldId = roleKey === "knight" ? "shield_kite_steel" : "shield_round_wood";
   }
 
-  const stack: CharacterSpriteStack["layers"] = [
-    { layer: "baseBody", id: baseBody.id, rect: charGridToRect(baseBody.sprite) },
-    { layer: "pants", id: pants.id, rect: charGridToRect(pants.sprite) },
-    { layer: "armor", id: armor.id, rect: charGridToRect(armor.sprite) },
-    { layer: "head", id: head.id, rect: charGridToRect(head.sprite) },
-  ];
+  return {
+    baseBodyId: baseBody.id,
+    pantsId: pants.id,
+    armorId: armor.id,
+    headId: head.id,
+    weaponId,
+    shieldId,
+  };
+}
 
-  if (weaponId) {
-    const wItem = CHAR_ITEMS.find((x) => x.id === weaponId);
-    if (wItem) stack.push({ layer: "weapon", id: wItem.id, rect: charGridToRect(wItem.sprite) });
+export function selectCharacterSpriteLayers(
+  roleOrArchetype: string,
+  seedKey: string,
+  equipmentNames: string[] = [],
+  paperDoll?: CharacterPaperDoll | null,
+): CharacterSpriteStack {
+  const roleKey = inferCharacterRole(roleOrArchetype);
+  if (paperDoll) {
+    return buildPaperDollSpriteStack(paperDoll, roleKey);
   }
-  if (shieldId) {
-    const sItem = CHAR_ITEMS.find((x) => x.id === shieldId);
-    if (sItem) stack.push({ layer: "shield", id: sItem.id, rect: charGridToRect(sItem.sprite) });
-  }
-
-  return { roleKey, layers: stack };
+  const deterministic = selectNpcPaperDoll(roleOrArchetype, seedKey, equipmentNames);
+  return buildPaperDollSpriteStack(deterministic, roleKey);
 }

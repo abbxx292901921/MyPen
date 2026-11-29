@@ -1,17 +1,16 @@
+import { ATLAS_VIEWBOX as GRID_CONST_VIEWBOX } from "./atlasCartographyViewbox";
+import { CONTINENT_CELL_H, CONTINENT_CELL_W, atlasCoordsToGrid } from "./continentGen";
 import { hashString } from "./tileMapGen";
 import type {
   AtlasNode,
   AtlasNodeKind,
-  BiomeId,
+  ContinentGridData,
   JourneyState,
   RouteDefinition,
   WorldDefinition,
 } from "./types";
 
-export const ATLAS_VIEWBOX = {
-  width: 1000,
-  height: 640,
-} as const;
+export const ATLAS_VIEWBOX = GRID_CONST_VIEWBOX;
 
 export interface AtlasPalette {
   seaDeep: string;
@@ -96,12 +95,14 @@ export function getAtlasPalette(theme: "ink" | "paper" = "ink"): AtlasPalette {
 
 export type SettlementTier = "capital" | "settlement" | "outpost" | "vault";
 export type RouteStatus = "active" | "known" | "rumored" | "secret";
+export type AtlasPinColor = "green" | "blue" | "red" | "gold" | "cream";
 
 export interface CartographicNode {
   node: AtlasNode;
   x: number;
   y: number;
   tier: SettlementTier;
+  pinColor: AtlasPinColor;
   radius: number;
   isCurrent: boolean;
   isRumored: boolean;
@@ -111,6 +112,7 @@ export interface CartographicNode {
   labelY: number;
   textAnchor: "middle" | "start" | "end";
   subLabelY: number;
+  leaderLine: { x1: number; y1: number; x2: number; y2: number } | null;
 }
 
 export interface CartographicRoute {
@@ -118,6 +120,7 @@ export interface CartographicRoute {
   from: { x: number; y: number };
   to: { x: number; y: number };
   control: { x: number; y: number };
+  waypoints: Array<{ x: number; y: number }>;
   pathD: string;
   labelX: number;
   labelY: number;
@@ -128,49 +131,30 @@ export interface CartographicRoute {
   direction: "forward" | "backward";
 }
 
-export interface TerrainRidge {
+export interface AtlasParticle {
+  id: string;
+  kind: "mist" | "smoke" | "ember" | "cloud";
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  alpha: number;
+}
+
+export interface AtlasSeaCreature {
+  id: string;
+  kind: "sea-serpent" | "kraken";
   x: number;
   y: number;
   scale: number;
-}
-
-export interface TerrainTree {
-  x: number;
-  y: number;
-  scale: number;
-}
-
-export interface TerrainReed {
-  x: number;
-  y: number;
-}
-
-export interface SeaWave {
-  x: number;
-  y: number;
-  width: number;
-}
-
-export interface FogSector {
-  x: number;
-  y: number;
-  r: number;
-  label?: string;
 }
 
 export interface AtlasCartographyLayout {
-  landPaths: string[];
-  bathymetryPaths: string[];
-  biomePatches: Array<{ d: string; biome: "marsh" | "wood" }>;
-  breakwaterPath: string | null;
-  saltPanGrid: Array<{ x: number; y: number; w: number; h: number }>;
-  ridges: TerrainRidge[];
-  trees: TerrainTree[];
-  reeds: TerrainReed[];
-  waves: SeaWave[];
-  fogSectors: FogSector[];
   nodes: CartographicNode[];
   routes: CartographicRoute[];
+  particles: AtlasParticle[];
+  seaCreatures: AtlasSeaCreature[];
   scaleMilesPer100Px: number;
 }
 
@@ -196,27 +180,6 @@ function tierForKind(kind: AtlasNodeKind): { tier: SettlementTier; radius: numbe
   }
 }
 
-function smoothClosedPolygon(points: Array<{ x: number; y: number }>): string {
-  if (points.length < 3) return "";
-  const n = points.length;
-  const parts: string[] = [];
-  for (let i = 0; i < n; i++) {
-    const p0 = points[i];
-    const p1 = points[(i + 1) % n];
-    const midX = (p0.x + p1.x) / 2;
-    const midY = (p0.y + p1.y) / 2;
-    if (i === 0) {
-      const prev = points[n - 1];
-      const startX = (prev.x + p0.x) / 2;
-      const startY = (prev.y + p0.y) / 2;
-      parts.push(`M ${startX.toFixed(1)} ${startY.toFixed(1)}`);
-    }
-    parts.push(`Q ${p0.x.toFixed(1)} ${p0.y.toFixed(1)} ${midX.toFixed(1)} ${midY.toFixed(1)}`);
-  }
-  parts.push("Z");
-  return parts.join(" ");
-}
-
 export function pointOnRouteCurve(
   route: Pick<CartographicRoute, "from" | "to" | "control">,
   tRaw: number,
@@ -233,249 +196,106 @@ export function pointOnRouteCurve(
   return { x, y, angleDeg };
 }
 
-function distSq(ax: number, ay: number, bx: number, by: number): number {
-  const dx = ax - bx;
-  const dy = ay - by;
-  return dx * dx + dy * dy;
-}
-
-function buildHollowHourGeography(
-  nodeCoords: Map<string, { x: number; y: number }>,
-): {
-  landPaths: string[];
-  bathymetryPaths: string[];
-  biomePatches: Array<{ d: string; biome: "marsh" | "wood" }>;
-  breakwaterPath: string;
-  saltPanGrid: Array<{ x: number; y: number; w: number; h: number }>;
-  ridges: TerrainRidge[];
-  trees: TerrainTree[];
-  reeds: TerrainReed[];
-  waves: SeaWave[];
-} {
-  const mb = nodeCoords.get("marrow-bay") || { x: 240, y: 340 };
-  const sw = nodeCoords.get("saltwatch-landing") || { x: 610, y: 190 };
-  const gf = nodeCoords.get("glassfen-crossing") || { x: 740, y: 455 };
-
-  // Main crescent coast wrapping Marrow Bay harbor, sweeping northeast past Saltwatch,
-  // dipping north of the Glassfen tidal channel so Glassfen Crossing sits across the black fen water.
-  const mainLand = smoothClosedPolygon([
-    { x: 56, y: 112 },
-    { x: 185, y: 84 },
-    { x: 345, y: 74 },
-    { x: 525, y: 70 },
-    { x: 685, y: 78 },
-    { x: Math.min(920, sw.x + 220), y: 108 },
-    { x: 938, y: 224 },
-    { x: 918, y: 332 },
-    { x: gf.x + 86, y: gf.y - 84 },
-    { x: gf.x - 40, y: gf.y - 76 },
-    { x: gf.x - 135, y: gf.y - 16 },
-    { x: (mb.x + gf.x) / 2 - 20, y: (mb.y + gf.y) / 2 + 24 },
-    { x: mb.x + 92, y: mb.y + 54 },
-    { x: mb.x + 6, y: mb.y + 62 },
-    { x: mb.x - 76, y: mb.y + 42 },
-    { x: mb.x - 128, y: mb.y + 18 },
-    { x: 66, y: mb.y + 12 },
-  ]);
-
-  // Eastern marsh island across the Glassfen tidal channel
-  const fenSpit = smoothClosedPolygon([
-    { x: gf.x - 52, y: gf.y - 38 },
-    { x: gf.x + 82, y: gf.y - 46 },
-    { x: gf.x + 124, y: gf.y + 32 },
-    { x: gf.x + 22, y: gf.y + 78 },
-    { x: gf.x - 72, y: gf.y + 34 },
-  ]);
-
-  // Bathymetry outer shelf curves along the bay
-  const outerBathymetry = smoothClosedPolygon([
-    { x: 40, y: 88 },
-    { x: 958, y: 66 },
-    { x: 958, y: 556 },
-    { x: gf.x - 120, y: gf.y + 106 },
-    { x: mb.x + 48, y: mb.y + 114 },
-    { x: mb.x - 144, y: mb.y + 92 },
-    { x: 42, y: mb.y + 44 },
-  ]);
-
-  // Coastal marsh & pine patches near routes
-  const marshPatch = smoothClosedPolygon([
-    { x: mb.x + 118, y: mb.y - 78 },
-    { x: sw.x - 36, y: sw.y + 16 },
-    { x: sw.x + 68, y: sw.y + 92 },
-    { x: mb.x + 210, y: mb.y - 4 },
-  ]);
-
-  const woodPatch = smoothClosedPolygon([
-    { x: mb.x + 115, y: mb.y + 10 },
-    { x: (mb.x + gf.x) / 2 + 54, y: (mb.y + gf.y) / 2 - 42 },
-    { x: gf.x - 86, y: gf.y - 36 },
-    { x: (mb.x + gf.x) / 2 - 46, y: (mb.y + gf.y) / 2 + 34 },
-  ]);
-
-  // Seawall breakwater curving toward the outer reef, clear of the uncharted fog ring
-  const breakwaterPath = `M ${mb.x - 88} ${mb.y + 34} Q ${mb.x - 106} ${mb.y + 78} ${mb.x - 56} ${mb.y + 92}`;
-
-  const saltPanGrid = [
-    { x: sw.x + 64, y: sw.y - 26, w: 32, h: 18 },
-    { x: sw.x + 102, y: sw.y - 26, w: 32, h: 18 },
-    { x: sw.x + 64, y: sw.y - 2, w: 32, h: 18 },
-    { x: sw.x + 102, y: sw.y - 2, w: 32, h: 18 },
-  ];
-
-  const ridges: TerrainRidge[] = [
-    { x: 132, y: 162, scale: 1.05 },
-    { x: 176, y: 146, scale: 0.9 },
-    { x: 222, y: 166, scale: 0.95 },
-    { x: 356, y: 132, scale: 1.0 },
-    { x: 404, y: 120, scale: 0.88 },
-    { x: 785, y: 152, scale: 1.0 },
-    { x: 830, y: 174, scale: 0.85 },
-  ];
-
-  const trees: TerrainTree[] = [
-    { x: 372, y: 398, scale: 1 },
-    { x: 398, y: 414, scale: 0.85 },
-    { x: 504, y: 354, scale: 0.95 },
-    { x: 554, y: 468, scale: 1.0 },
-    { x: 582, y: 454, scale: 0.86 },
-    { x: 274, y: 196, scale: 0.9 },
-    { x: 782, y: 278, scale: 0.92 },
-  ];
-
-  const reeds: TerrainReed[] = [
-    { x: 446, y: 270 },
-    { x: 518, y: 236 },
-    { x: 640, y: 316 },
-    { x: 678, y: 486 },
-    { x: 794, y: 496 },
-  ];
-
-  const waves: SeaWave[] = [
-    { x: 86, y: 468, width: 44 },
-    { x: 288, y: 544, width: 52 },
-    { x: 422, y: 512, width: 40 },
-    { x: 522, y: 566, width: 48 },
-    { x: 112, y: 574, width: 38 },
-  ];
-
-  return {
-    landPaths: [mainLand, fenSpit],
-    bathymetryPaths: [outerBathymetry],
-    biomePatches: [
-      { d: marshPatch, biome: "marsh" },
-      { d: woodPatch, biome: "wood" },
-    ],
-    breakwaterPath,
-    saltPanGrid,
-    ridges,
-    trees,
-    reeds,
-    waves,
-  };
-}
-
-function buildProceduralGeography(
-  world: WorldDefinition,
-  landNodes: AtlasNode[],
-  nodeCoords: Map<string, { x: number; y: number }>,
-): {
-  landPaths: string[];
-  bathymetryPaths: string[];
-  biomePatches: Array<{ d: string; biome: "marsh" | "wood" }>;
-  breakwaterPath: string | null;
-  saltPanGrid: Array<{ x: number; y: number; w: number; h: number }>;
-  ridges: TerrainRidge[];
-  trees: TerrainTree[];
-  reeds: TerrainReed[];
-  waves: SeaWave[];
-} {
-  const rng = makeRng(world.seed || hashString(world.id));
-  const pointsAnchor =
-    landNodes.length > 0
-      ? landNodes.map((n) => nodeCoords.get(n.id) || { x: n.x, y: n.y })
-      : [{ x: 500, y: 320 }];
-
-  const cx =
-    pointsAnchor.reduce((sum, p) => sum + p.x, 0) / Math.max(1, pointsAnchor.length);
-  const cy =
-    pointsAnchor.reduce((sum, p) => sum + p.y, 0) / Math.max(1, pointsAnchor.length);
-
-  // Build radial coastal perimeter enclosing all land nodes with organic bays/peninsulas
-  const sectors = 16;
-  const landPts: Array<{ x: number; y: number }> = [];
-  const bathPts: Array<{ x: number; y: number }> = [];
-
-  for (let i = 0; i < sectors; i++) {
-    const theta = (i / sectors) * Math.PI * 2;
-    const cos = Math.cos(theta);
-    const sin = Math.sin(theta);
-
-    let maxProj = 155;
-    for (const p of pointsAnchor) {
-      const vx = p.x - cx;
-      const vy = p.y - cy;
-      const dist = Math.hypot(vx, vy);
-      const align = dist > 1 ? (vx * cos + vy * sin) / dist : 0;
-      if (align > 0.25) {
-        maxProj = Math.max(maxProj, dist * align + 96);
-      }
-    }
-
-    const jitter = 0.88 + rng() * 0.24;
-    const r = Math.min(430, maxProj * jitter);
-    const px = Math.max(46, Math.min(954, cx + cos * r));
-    const py = Math.max(46, Math.min(594, cy + sin * Math.min(265, r * 0.72)));
-    landPts.push({ x: px, y: py });
-
-    const br = r + 34;
-    bathPts.push({
-      x: Math.max(30, Math.min(970, cx + cos * br)),
-      y: Math.max(30, Math.min(610, cy + sin * Math.min(285, br * 0.75))),
-    });
+export function buildUnovaWaypoints(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  idx: number,
+): Array<{ x: number; y: number }> {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  if (absX < 18 || absY < 18) {
+    return [{ x: a.x, y: a.y }, { x: b.x, y: b.y }];
   }
 
-  const avoidNodes = (x: number, y: number, minDist = 72) =>
-    pointsAnchor.every((p) => distSq(x, y, p.x, p.y) > minDist * minDist);
-
-  const ridges: TerrainRidge[] = [];
-  const trees: TerrainTree[] = [];
-  const reeds: TerrainReed[] = [];
-
-  const dominantBiome: BiomeId = world.routes[0]?.biome || "coastal-marsh";
-
-  for (let i = 0; i < 16; i++) {
-    const x = 130 + rng() * 740;
-    const y = 95 + rng() * 430;
-    if (!avoidNodes(x, y, 74)) continue;
-    // Keep roughly inside inner span
-    if (distSq(x, y, cx, cy) > 330 * 330) continue;
-    if (i % 3 === 0) {
-      ridges.push({ x: Math.round(x), y: Math.round(y), scale: 0.85 + rng() * 0.25 });
-    } else if (dominantBiome.includes("wood")) {
-      trees.push({ x: Math.round(x), y: Math.round(y), scale: 0.85 + rng() * 0.22 });
-    } else {
-      reeds.push({ x: Math.round(x), y: Math.round(y) });
+  const nudge = ((idx % 3) - 1) * 14;
+  if (absX >= absY) {
+    const midX = Math.round((a.x + b.x) / 2 + nudge);
+    const diagHalf = Math.round(absY / 2);
+    const signX = dx >= 0 ? 1 : -1;
+    const x1 = Math.round(midX - signX * diagHalf);
+    const x2 = Math.round(midX + signX * diagHalf);
+    // Guard against overshooting endpoints when endpoints are close in X
+    if (
+      (dx >= 0 && x1 >= a.x + 8 && x2 <= b.x - 8) ||
+      (dx < 0 && x1 <= a.x - 8 && x2 >= b.x + 8)
+    ) {
+      return [
+        { x: a.x, y: a.y },
+        { x: x1, y: a.y },
+        { x: x2, y: b.y },
+        { x: b.x, y: b.y },
+      ];
     }
+    const cornerX = Math.round((a.x + b.x) / 2);
+    return [
+      { x: a.x, y: a.y },
+      { x: cornerX, y: a.y },
+      { x: cornerX, y: b.y },
+      { x: b.x, y: b.y },
+    ];
   }
 
-  const waves: SeaWave[] = [
-    { x: 92, y: 552, width: 42 },
-    { x: 842, y: 556, width: 44 },
-    { x: 112, y: 108, width: 38 },
+  const midY = Math.round((a.y + b.y) / 2 + nudge);
+  const diagHalf = Math.round(absX / 2);
+  const signY = dy >= 0 ? 1 : -1;
+  const y1 = Math.round(midY - signY * diagHalf);
+  const y2 = Math.round(midY + signY * diagHalf);
+  if (
+    (dy >= 0 && y1 >= a.y + 8 && y2 <= b.y - 8) ||
+    (dy < 0 && y1 <= a.y - 8 && y2 >= b.y + 8)
+  ) {
+    return [
+      { x: a.x, y: a.y },
+      { x: a.x, y: y1 },
+      { x: b.x, y: y2 },
+      { x: b.x, y: b.y },
+    ];
+  }
+  const cornerY = Math.round((a.y + b.y) / 2);
+  return [
+    { x: a.x, y: a.y },
+    { x: a.x, y: cornerY },
+    { x: b.x, y: cornerY },
+    { x: b.x, y: b.y },
   ];
+}
 
-  return {
-    landPaths: [smoothClosedPolygon(landPts)],
-    bathymetryPaths: [smoothClosedPolygon(bathPts)],
-    biomePatches: [],
-    breakwaterPath: null,
-    saltPanGrid: [],
-    ridges,
-    trees,
-    reeds,
-    waves,
-  };
+export function pointOnRoutePolyline(
+  waypoints: ReadonlyArray<{ x: number; y: number }>,
+  tRaw: number,
+): { x: number; y: number; angleDeg: number } {
+  if (waypoints.length === 0) return { x: 0, y: 0, angleDeg: 0 };
+  if (waypoints.length === 1) return { x: waypoints[0].x, y: waypoints[0].y, angleDeg: 0 };
+  const t = Math.max(0, Math.min(1, tRaw));
+  const segLens: number[] = [];
+  let total = 0;
+  for (let i = 0; i < waypoints.length - 1; i += 1) {
+    const seg = Math.hypot(waypoints[i + 1].x - waypoints[i].x, waypoints[i + 1].y - waypoints[i].y);
+    segLens.push(seg);
+    total += seg;
+  }
+  if (total <= 0.001) {
+    return { x: waypoints[0].x, y: waypoints[0].y, angleDeg: 0 };
+  }
+  let targetDist = t * total;
+  for (let i = 0; i < segLens.length; i += 1) {
+    const len = segLens[i];
+    if (targetDist <= len || i === segLens.length - 1) {
+      const p0 = waypoints[i];
+      const p1 = waypoints[i + 1];
+      const ratio = len > 0.001 ? Math.max(0, Math.min(1, targetDist / len)) : 0;
+      return {
+        x: p0.x + (p1.x - p0.x) * ratio,
+        y: p0.y + (p1.y - p0.y) * ratio,
+        angleDeg: (Math.atan2(p1.y - p0.y, p1.x - p0.x) * 180) / Math.PI,
+      };
+    }
+    targetDist -= len;
+  }
+  const last = waypoints[waypoints.length - 1];
+  return { x: last.x, y: last.y, angleDeg: 0 };
 }
 
 export function computeLabelPlacement(
@@ -485,19 +305,32 @@ export function computeLabelPlacement(
   radius: number,
   allCoords: Array<{ id: string; x: number; y: number }>,
   routeMids: Array<{ x: number; y: number }>,
-): { labelX: number; labelY: number; textAnchor: "middle" | "start" | "end"; subLabelY: number } {
+  placedLabels: Array<{ x: number; y: number; halfW: number }> = [],
+): {
+  labelX: number;
+  labelY: number;
+  textAnchor: "middle" | "start" | "end";
+  subLabelY: number;
+  leaderLine: { x1: number; y1: number; x2: number; y2: number } | null;
+} {
   const candidates: Array<{
     dx: number;
     dy: number;
     anchor: "middle" | "start" | "end";
     bias: number;
+    far?: boolean;
   }> = [
     { dx: 0, dy: radius + 24, anchor: "middle", bias: 0 },
     { dx: 0, dy: -(radius + 22), anchor: "middle", bias: 6 },
-    { dx: radius + 16, dy: -2, anchor: "start", bias: 14 },
-    { dx: -(radius + 16), dy: -2, anchor: "end", bias: 16 },
+    { dx: radius + 14, dy: 4, anchor: "start", bias: 10 },
+    { dx: -(radius + 14), dy: 4, anchor: "end", bias: 10 },
+    { dx: radius + 28, dy: radius + 26, anchor: "start", bias: 24, far: true },
+    { dx: -(radius + 28), dy: radius + 26, anchor: "end", bias: 24, far: true },
+    { dx: 0, dy: radius + 48, anchor: "middle", bias: 34, far: true },
+    { dx: 0, dy: -(radius + 46), anchor: "middle", bias: 34, far: true },
   ];
 
+  const approxHalfW = Math.min(125, Math.max(48, node.name.length * 5.8));
   let best = candidates[0];
   let bestScore = -Infinity;
 
@@ -506,18 +339,18 @@ export function computeLabelPlacement(
     const ly = y + cand.dy;
     let score = -cand.bias;
 
-    // Penalize out-of-frame edges (especially considering wide names)
-    const approxHalfW = Math.min(115, Math.max(48, node.name.length * 5.2));
     if (cand.anchor === "middle") {
-      if (lx - approxHalfW < 36 || lx + approxHalfW > 964) score -= 500;
+      if (lx - approxHalfW < 28 || lx + approxHalfW > 972) score -= 600;
     } else if (cand.anchor === "start") {
-      if (lx + approxHalfW * 1.8 > 964) score -= 500;
+      if (lx < 28 || lx + approxHalfW * 1.9 > 972) score -= 600;
     } else {
-      if (lx - approxHalfW * 1.8 < 36) score -= 500;
+      if (lx > 972 || lx - approxHalfW * 1.9 < 28) score -= 600;
     }
-    if (ly < 54 || ly > 596) score -= 500;
+    if (ly < 48 || ly > 594) score -= 600;
+    // Avoid top-left cartouche and top-right compass rose
+    if (lx < 260 && ly < 92) score -= 350;
+    if (lx > 880 && ly < 108) score -= 350;
 
-    // Penalize proximity to other nodes or route labels
     for (const other of allCoords) {
       if (other.id === node.id) continue;
       const d = Math.hypot(lx - other.x, ly - other.y);
@@ -527,6 +360,13 @@ export function computeLabelPlacement(
       const d = Math.hypot(lx - mid.x, ly - mid.y);
       if (d < 64) score -= (64 - d) * 3;
     }
+    for (const prev of placedLabels) {
+      const horizSep = Math.abs(lx - prev.x);
+      const vertSep = Math.abs(ly - prev.y);
+      if (horizSep < approxHalfW + prev.halfW && vertSep < 36) {
+        score -= 220;
+      }
+    }
 
     if (score > bestScore) {
       bestScore = score;
@@ -534,12 +374,209 @@ export function computeLabelPlacement(
     }
   }
 
+  let labelX = Math.round(x + best.dx);
+  let labelY = Math.round(y + best.dy);
+  let textAnchor = best.anchor;
+
+  // Hard edge-safety guard so labels near west/east borders never clip off-canvas
+  if (textAnchor === "middle" && labelX - approxHalfW < 28) {
+    textAnchor = "start";
+    labelX = Math.max(30, Math.round(x + radius + 12));
+  } else if (textAnchor === "middle" && labelX + approxHalfW > 972) {
+    textAnchor = "end";
+    labelX = Math.min(970, Math.round(x - radius - 12));
+  }
+  labelX = Math.max(30, Math.min(ATLAS_VIEWBOX.width - 30, labelX));
+  labelY = Math.max(44, Math.min(ATLAS_VIEWBOX.height - 24, labelY));
+
+  const displaced = Math.hypot(labelX - x, labelY - y);
+  const leaderLine =
+    best.far && displaced > radius + 28
+      ? {
+          x1: x + Math.round(((labelX - x) / displaced) * (radius + 4)),
+          y1: y + Math.round(((labelY - y) / displaced) * (radius + 4)),
+          x2: labelX - Math.round(((labelX - x) / displaced) * 8),
+          y2: labelY - Math.round(((labelY - y) / displaced) * 8),
+        }
+      : null;
+
   return {
-    labelX: Math.round(x + best.dx),
-    labelY: Math.round(y + best.dy),
-    textAnchor: best.anchor,
-    subLabelY: Math.round(y + best.dy + 17),
+    labelX,
+    labelY,
+    textAnchor,
+    subLabelY: labelY + 17,
+    leaderLine,
   };
+}
+
+function buildParticles(
+  world: WorldDefinition,
+  cartoNodes: CartographicNode[],
+): AtlasParticle[] {
+  const seed = (world.seed || hashString(world.id)) ^ 0x9e3779b9;
+  const rng = makeRng(seed);
+  const particles: AtlasParticle[] = [];
+
+  for (let i = 0; i < 10; i += 1) {
+    const isCloud = i % 3 === 0;
+    particles.push({
+      id: `p-atmo-${i}`,
+      kind: isCloud ? "cloud" : "mist",
+      x: Math.round(80 + rng() * 840),
+      y: Math.round(70 + rng() * 500),
+      vx: isCloud ? 8 + rng() * 6 : 4 + rng() * 4,
+      vy: (rng() - 0.5) * 1.8,
+      radius: isCloud ? 28 + rng() * 24 : 14 + rng() * 14,
+      alpha: isCloud ? 0.09 + rng() * 0.06 : 0.14 + rng() * 0.08,
+    });
+  }
+
+  const anchors = cartoNodes.filter((n) => n.isDiscovered || n.isCurrent).slice(0, 3);
+  anchors.forEach((cn, idx) => {
+    particles.push({
+      id: `p-smoke-${idx}`,
+      kind: idx === 0 ? "ember" : "smoke",
+      x: cn.x + Math.round((rng() - 0.5) * 12),
+      y: cn.y - cn.radius - 6,
+      vx: 2 + rng() * 2,
+      vy: -(4 + rng() * 4),
+      radius: idx === 0 ? 3.2 : 5.5,
+      alpha: idx === 0 ? 0.42 : 0.24,
+    });
+  });
+
+  return particles;
+}
+
+function buildSeaCreatures(
+  world: WorldDefinition,
+  cartoNodes: CartographicNode[],
+): AtlasSeaCreature[] {
+  const grid = world.continentGrid;
+  if (!grid || !grid.terrain || grid.terrain.length === 0) return [];
+  const h = grid.terrain.length;
+  const w = grid.terrain[0]?.length || 0;
+  const deepWaterSpots: Array<{ x: number; y: number }> = [];
+
+  for (let gy = 2; gy < h - 2; gy += 1) {
+    for (let gx = 2; gx < w - 2; gx += 1) {
+      if (grid.terrain[gy][gx] !== "water") continue;
+      // Require 3x3 surrounding water so sea monster never crowds land shorelines
+      let allWater = true;
+      for (let dy = -1; dy <= 1 && allWater; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          if (grid.terrain[gy + dy]?.[gx + dx] !== "water") {
+            allWater = false;
+            break;
+          }
+        }
+      }
+      if (!allWater) continue;
+      const ax = gx * 40 + 20;
+      const ay = gy * 40 + 20;
+      const farFromPins = cartoNodes.every(
+        (n) => Math.hypot(n.x - ax, n.y - ay) > 130,
+      );
+      if (farFromPins) {
+        deepWaterSpots.push({ x: ax, y: ay });
+      }
+    }
+  }
+
+  if (deepWaterSpots.length === 0) return [];
+  const rng = makeRng((world.seed || hashString(world.id)) + 411);
+  const firstIdx = Math.floor(rng() * deepWaterSpots.length);
+  const first = deepWaterSpots[firstIdx];
+  const creatures: AtlasSeaCreature[] = [
+    {
+      id: "creature-serpent",
+      kind: "sea-serpent",
+      x: first.x,
+      y: first.y,
+      scale: 1,
+    },
+  ];
+
+  const second = deepWaterSpots.find(
+    (pt) => Math.hypot(pt.x - first.x, pt.y - first.y) > 280,
+  );
+  if (second) {
+    creatures.push({
+      id: "creature-kraken",
+      kind: "kraken",
+      x: second.x,
+      y: second.y,
+      scale: 0.92,
+    });
+  }
+  return creatures;
+}
+
+function traceGridRoadPath(
+  grid: ContinentGridData | undefined,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+): Array<{ x: number; y: number }> | null {
+  if (!grid || !grid.roads || grid.roads.length === 0) return null;
+  const h = grid.height;
+  const w = grid.width;
+  const start = atlasCoordsToGrid(from.x, from.y);
+  const goal = atlasCoordsToGrid(to.x, to.y);
+  if (!grid.roads[start.y]?.[start.x] || !grid.roads[goal.y]?.[goal.x]) {
+    return null;
+  }
+
+  const total = w * h;
+  const prev = new Int32Array(total).fill(-1);
+  const visited = new Uint8Array(total);
+  const startIdx = start.y * w + start.x;
+  const goalIdx = goal.y * w + goal.x;
+  const queue: number[] = [startIdx];
+  visited[startIdx] = 1;
+
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur === goalIdx) break;
+    const cx = cur % w;
+    const cy = Math.floor(cur / w);
+    for (const [dx, dy] of dirs) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      const nIdx = ny * w + nx;
+      if (visited[nIdx] || !grid.roads[ny]?.[nx]) continue;
+      visited[nIdx] = 1;
+      prev[nIdx] = cur;
+      queue.push(nIdx);
+    }
+  }
+
+  if (!visited[goalIdx]) return null;
+  const path: Array<{ x: number; y: number }> = [];
+  let trace = goalIdx;
+  while (trace !== -1) {
+    const tx = trace % w;
+    const ty = Math.floor(trace / w);
+    path.push({
+      x: tx * CONTINENT_CELL_W + CONTINENT_CELL_W / 2,
+      y: ty * CONTINENT_CELL_H + CONTINENT_CELL_H / 2,
+    });
+    if (trace === startIdx) break;
+    trace = prev[trace];
+  }
+  path.reverse();
+  if (path.length >= 2) {
+    path[0] = { x: from.x, y: from.y };
+    path[path.length - 1] = { x: to.x, y: to.y };
+  }
+  return path;
 }
 
 export function buildAtlasCartographyLayout({
@@ -548,16 +585,14 @@ export function buildAtlasCartographyLayout({
   discoveredIds,
   currentNodeId,
   journey,
-  directorOverlay,
-  dragPos,
+  directorOverlay = false,
 }: {
   world: WorldDefinition;
   visibleNodes: AtlasNode[];
   discoveredIds: string[];
   currentNodeId: string;
   journey: JourneyState | null;
-  directorOverlay: boolean;
-  dragPos?: { nodeId: string; x: number; y: number } | null;
+  directorOverlay?: boolean;
 }): AtlasCartographyLayout {
   const discoveredSet = new Set(discoveredIds);
   const visibleNodeMap = new Map<string, AtlasNode>();
@@ -565,15 +600,22 @@ export function buildAtlasCartographyLayout({
 
   for (const node of visibleNodes) {
     visibleNodeMap.set(node.id, node);
-    const x = dragPos && dragPos.nodeId === node.id ? dragPos.x : node.x;
-    const y = dragPos && dragPos.nodeId === node.id ? dragPos.y : node.y;
-    nodeCoords.set(node.id, { x, y });
+    nodeCoords.set(node.id, { x: node.x, y: node.y });
   }
 
-  // Compute curved routes first so label placement can avoid route midpoints
   const cartoRoutes: CartographicRoute[] = [];
-  for (let idx = 0; idx < world.routes.length; idx++) {
+  for (let idx = 0; idx < world.routes.length; idx += 1) {
     const route = world.routes[idx];
+    const isActiveJourney = journey?.routeId === route.id;
+    if (
+      route.isSecret &&
+      !directorOverlay &&
+      !isActiveJourney &&
+      !discoveredSet.has(`route:${route.id}`)
+    ) {
+      continue;
+    }
+
     const nodeA = visibleNodeMap.get(route.fromId);
     const nodeB = visibleNodeMap.get(route.toId);
     if (!nodeA || !nodeB) continue;
@@ -586,7 +628,6 @@ export function buildAtlasCartographyLayout({
     const nx = -dy / len;
     const ny = dx / len;
 
-    // Gentle deterministic curve away from straight axis
     const sign = idx % 2 === 0 ? -1 : 1;
     const arch = Math.min(48, Math.max(20, len * 0.12)) * sign;
     const control = {
@@ -594,8 +635,8 @@ export function buildAtlasCartographyLayout({
       y: Math.round((a.y + b.y) / 2 + ny * arch),
     };
 
-    const isActiveJourney = journey?.routeId === route.id;
     const endpointsSecret =
+      Boolean(route.isSecret) ||
       nodeA.visibility === "director-only" ||
       nodeB.visibility === "director-only" ||
       nodeA.visibility === "hidden" ||
@@ -615,7 +656,25 @@ export function buildAtlasCartographyLayout({
           ? "rumored"
           : "known";
 
-    const mid = pointOnRouteCurve({ from: a, to: b, control }, 0.5);
+    let waypoints: Array<{ x: number; y: number }> | null = null;
+    if (route.gridPath && route.gridPath.length >= 2) {
+      waypoints = route.gridPath.map((pt) => ({
+        x: pt.x * CONTINENT_CELL_W + CONTINENT_CELL_W / 2,
+        y: pt.y * CONTINENT_CELL_H + CONTINENT_CELL_H / 2,
+      }));
+      waypoints[0] = { x: a.x, y: a.y };
+      waypoints[waypoints.length - 1] = { x: b.x, y: b.y };
+    } else if (!route.isSecret) {
+      waypoints = traceGridRoadPath(world.continentGrid, a, b);
+    }
+    if (!waypoints) {
+      waypoints = buildUnovaWaypoints(a, b, idx);
+    }
+
+    const pathD = waypoints
+      .map((pt, pIdx) => `${pIdx === 0 ? "M" : "L"} ${pt.x} ${pt.y}`)
+      .join(" ");
+    const mid = pointOnRoutePolyline(waypoints, 0.5);
 
     const progressRatio =
       isActiveJourney && journey
@@ -629,9 +688,10 @@ export function buildAtlasCartographyLayout({
       from: a,
       to: b,
       control,
-      pathD: `M ${a.x} ${a.y} Q ${control.x} ${control.y} ${b.x} ${b.y}`,
+      waypoints,
+      pathD,
       labelX: Math.round(mid.x),
-      labelY: Math.round(mid.y + 4),
+      labelY: Math.round(mid.y - 10),
       status,
       danger: route.danger,
       isActiveJourney,
@@ -645,6 +705,7 @@ export function buildAtlasCartographyLayout({
     ...nodeCoords.get(n.id)!,
   }));
   const routeMids = cartoRoutes.map((r) => ({ x: r.labelX, y: r.labelY }));
+  const placedLabels: Array<{ x: number; y: number; halfW: number }> = [];
 
   const cartoNodes: CartographicNode[] = visibleNodes.map((node) => {
     const coords = nodeCoords.get(node.id)!;
@@ -654,6 +715,7 @@ export function buildAtlasCartographyLayout({
     const isSecret =
       node.visibility === "director-only" || node.visibility === "hidden";
     const isRumored = !isSecret && !isDiscovered;
+    const isCurrent = currentNodeId === node.id;
     const placement = computeLabelPlacement(
       node,
       coords.x,
@@ -661,15 +723,32 @@ export function buildAtlasCartographyLayout({
       radius,
       allNodeList,
       routeMids,
+      placedLabels,
     );
+    placedLabels.push({
+      x: placement.labelX,
+      y: placement.labelY,
+      halfW: Math.min(115, Math.max(48, node.name.length * 5.2)),
+    });
+
+    const pinColor: AtlasPinColor = isCurrent
+      ? "blue"
+      : isSecret
+        ? "red"
+        : tier === "capital"
+          ? "gold"
+          : isRumored
+            ? "cream"
+            : "green";
 
     return {
       node,
       x: coords.x,
       y: coords.y,
       tier,
+      pinColor,
       radius,
-      isCurrent: currentNodeId === node.id,
+      isCurrent,
       isRumored,
       isSecret,
       isDiscovered,
@@ -677,47 +756,14 @@ export function buildAtlasCartographyLayout({
     };
   });
 
-  // Fog / Unmapped treatments:
-  // 1) Rumored or locked nodes carry soft fog shrouds around their pin
-  // 2) Hidden/director-only nodes that are NOT currently shown cast an "Uncharted Waters" veil
-  const fogSectors: FogSector[] = [];
-  for (const cn of cartoNodes) {
-    if (cn.isRumored) {
-      fogSectors.push({ x: cn.x, y: cn.y, r: 74 });
-    }
-  }
-  const hiddenCount = world.atlasNodes.filter(
-    (n) => !visibleNodeMap.has(n.id),
-  ).length;
-  if (hiddenCount > 0 && !directorOverlay) {
-    const hiddenSample = world.atlasNodes.find((n) => !visibleNodeMap.has(n.id));
-    if (hiddenSample) {
-      fogSectors.push({
-        x: Math.max(90, Math.min(910, hiddenSample.x)),
-        y: Math.max(90, Math.min(550, hiddenSample.y)),
-        r: 86,
-        label: "Uncharted Shoals",
-      });
-    }
-  }
-
-  const isHollowHour =
-    world.id === "the-hollow-hour" ||
-    (nodeCoords.has("marrow-bay") && nodeCoords.has("saltwatch-landing"));
-
-  const geo = isHollowHour
-    ? buildHollowHourGeography(nodeCoords)
-    : buildProceduralGeography(
-        world,
-        visibleNodes.filter((n) => n.kind !== "dungeon"),
-        nodeCoords,
-      );
+  const particles = buildParticles(world, cartoNodes);
+  const seaCreatures = buildSeaCreatures(world, cartoNodes);
 
   return {
-    ...geo,
-    fogSectors,
     nodes: cartoNodes,
     routes: cartoRoutes,
+    particles,
+    seaCreatures,
     scaleMilesPer100Px: 2,
   };
 }

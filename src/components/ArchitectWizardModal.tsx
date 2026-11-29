@@ -34,6 +34,7 @@ import {
   validateCustomMapImport,
 } from "../engine/continentGen";
 import {
+  drawContinentTerrainSpec,
   pickContinentLandmarkTile,
   pickContinentRoadTile,
   pickContinentTerrainTile,
@@ -258,9 +259,14 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
     if (!ctx) return;
 
     const mapAtlas = kenneyAssets.sheets.mapAtlas;
+    const atlasW = CONTINENT_WIDTH * CONTINENT_CELL_W;
+    const atlasH = CONTINENT_HEIGHT * CONTINENT_CELL_H;
     ctx.fillStyle = "#122636";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.imageSmoothingEnabled = false;
+
+    ctx.save();
+    ctx.scale(canvas.width / atlasW, canvas.height / atlasH);
+    ctx.imageSmoothingEnabled = true;
 
     for (let gy = 0; gy < customGrid.height; gy += 1) {
       for (let gx = 0; gx < customGrid.width; gx += 1) {
@@ -270,25 +276,10 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
 
         if (mapAtlas) {
           const tSpec = pickContinentTerrainTile(customGrid.terrain, gx, gy);
-          if (tSpec.underRect) {
-            ctx.drawImage(
-              mapAtlas,
-              tSpec.underRect.x,
-              tSpec.underRect.y,
-              tSpec.underRect.w,
-              tSpec.underRect.h,
-              dx,
-              dy,
-              CONTINENT_CELL_W,
-              CONTINENT_CELL_H,
-            );
-          }
-          ctx.drawImage(
+          drawContinentTerrainSpec(
+            ctx,
             mapAtlas,
-            tSpec.rect.x,
-            tSpec.rect.y,
-            tSpec.rect.w,
-            tSpec.rect.h,
+            tSpec,
             dx,
             dy,
             CONTINENT_CELL_W,
@@ -347,13 +338,13 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
     for (let gx = 0; gx <= CONTINENT_WIDTH; gx += 1) {
       ctx.beginPath();
       ctx.moveTo(gx * CONTINENT_CELL_W, 0);
-      ctx.lineTo(gx * CONTINENT_CELL_W, canvas.height);
+      ctx.lineTo(gx * CONTINENT_CELL_W, atlasH);
       ctx.stroke();
     }
     for (let gy = 0; gy <= CONTINENT_HEIGHT; gy += 1) {
       ctx.beginPath();
       ctx.moveTo(0, gy * CONTINENT_CELL_H);
-      ctx.lineTo(canvas.width, gy * CONTINENT_CELL_H);
+      ctx.lineTo(atlasW, gy * CONTINENT_CELL_H);
       ctx.stroke();
     }
 
@@ -373,6 +364,8 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
       ctx.fillStyle = "#f4efe6";
       ctx.fillText(poi.name, poi.x, Math.max(20, poi.y - 16));
     });
+
+    ctx.restore();
   }, [open, stage, effectiveMapMode, customGrid, customPois, kenneyAssets.sheets.mapAtlas]);
 
   if (!open) return null;
@@ -488,6 +481,12 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
     await persistDraft({
       ...draft,
       mapMode: mode,
+      geographySpec: null,
+      customContinent: null,
+      atlas: null,
+      quests: null,
+      openingProse: null,
+      activeStage: 1,
     });
   };
 
@@ -496,8 +495,8 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const ax = Math.round(((e.clientX - rect.left) / rect.width) * canvas.width);
-    const ay = Math.round(((e.clientY - rect.top) / rect.height) * canvas.height);
+    const ax = Math.round(((e.clientX - rect.left) / rect.width) * (CONTINENT_WIDTH * CONTINENT_CELL_W));
+    const ay = Math.round(((e.clientY - rect.top) / rect.height) * (CONTINENT_HEIGHT * CONTINENT_CELL_H));
     const gx = Math.max(0, Math.min(CONTINENT_WIDTH - 1, Math.floor(ax / CONTINENT_CELL_W)));
     const gy = Math.max(0, Math.min(CONTINENT_HEIGHT - 1, Math.floor(ay / CONTINENT_CELL_H)));
 
@@ -858,6 +857,12 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
                         void persistDraft({
                           ...draft,
                           worldSeed: e.target.value,
+                          geographySpec: null,
+                          customContinent: null,
+                          atlas: null,
+                          quests: null,
+                          openingProse: null,
+                          activeStage: 1,
                         })
                       }
                       placeholder="Optional seed phrase or number (blank by default)"
@@ -1012,12 +1017,12 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
                     <div className="rounded-lg border border-[var(--line)] overflow-hidden bg-[#122636]">
                       <canvas
                         ref={wizardCanvasRef}
-                        width={CONTINENT_WIDTH * CONTINENT_CELL_W}
-                        height={CONTINENT_HEIGHT * CONTINENT_CELL_H}
+                        width={CONTINENT_WIDTH * 64}
+                        height={CONTINENT_HEIGHT * 64}
                         data-testid="wizard-custom-canvas"
                         data-kenney-ready={kenneyAssets.sheets.mapAtlas ? "true" : "false"}
                         onClick={handleWizardCanvasClick}
-                        className="w-full h-auto block cursor-crosshair pixel-canvas"
+                        className="w-full h-auto block cursor-crosshair"
                       />
                     </div>
 
@@ -1108,6 +1113,15 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
                       void persistDraft({
                         ...draft,
                         seed: { ...draft.seed, title: e.target.value },
+                        ...(effectiveMapMode !== "custom"
+                          ? {
+                              geographySpec: null,
+                              customContinent: null,
+                              atlas: null,
+                              quests: null,
+                              openingProse: null,
+                            }
+                          : {}),
                       })
                     }
                     className="w-full px-3 py-2 rounded-lg bg-[var(--bg-2)] border border-[var(--line)] text-[var(--ink)]"
@@ -1128,6 +1142,15 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
                       void persistDraft({
                         ...draft,
                         seed: { ...draft.seed, place: e.target.value },
+                        ...(effectiveMapMode !== "custom"
+                          ? {
+                              geographySpec: null,
+                              customContinent: null,
+                              atlas: null,
+                              quests: null,
+                              openingProse: null,
+                            }
+                          : {}),
                       })
                     }
                     className="w-full px-3 py-2 rounded-lg bg-[var(--bg-2)] border border-[var(--line)] text-[var(--ink)]"
@@ -1150,6 +1173,15 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
                     void persistDraft({
                       ...draft,
                       seed: { ...draft.seed, premise: e.target.value },
+                      ...(effectiveMapMode !== "custom"
+                        ? {
+                            geographySpec: null,
+                            customContinent: null,
+                            atlas: null,
+                            quests: null,
+                            openingProse: null,
+                          }
+                        : {}),
                     })
                   }
                   className="w-full px-3 py-2 rounded-lg bg-[var(--bg-2)] border border-[var(--line)] text-[var(--ink)]"
@@ -1194,6 +1226,15 @@ export const ArchitectWizardModal: React.FC<ArchitectWizardModalProps> = ({
                           ...draft.seed,
                           mapStyle: e.target.value as ArchitectDraft["seed"]["mapStyle"],
                         },
+                        ...(effectiveMapMode !== "custom"
+                          ? {
+                              geographySpec: null,
+                              customContinent: null,
+                              atlas: null,
+                              quests: null,
+                              openingProse: null,
+                            }
+                          : {}),
                       })
                     }
                     className="w-full px-3 py-2 rounded-lg bg-[var(--bg-2)] border border-[var(--line)] text-[var(--ink)]"

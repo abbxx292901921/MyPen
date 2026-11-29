@@ -11,7 +11,7 @@ import {
 import { createHollowHourWorld } from "./demoWorld";
 import { createInitialProgress } from "./state";
 
-test("Atlas cartography builds deterministic Hollow Hour coastline, fog sectors, tiers, and curved routes", () => {
+test("Atlas cartography builds deterministic Hollow Hour pins, de-overlapped labels, particles, and curved routes", () => {
   const world = createHollowHourWorld();
   const state = createInitialProgress(world);
 
@@ -28,21 +28,13 @@ test("Atlas cartography builds deterministic Hollow Hour coastline, fog sectors,
     directorOverlay: false,
   });
 
-  // Coastlines, bathymetry, and terrain motifs present
-  assert.ok(layout.landPaths.length >= 2);
-  assert.ok(layout.bathymetryPaths.length >= 1);
-  assert.ok(layout.breakwaterPath);
-  assert.ok(layout.saltPanGrid.length === 4);
-  assert.ok(layout.ridges.length > 0);
-  assert.ok(layout.trees.length > 0);
-  assert.ok(layout.reeds.length > 0);
-
-  // Node tiers & discovery states
+  // Node tiers, pin colors & discovery states
   const marrow = layout.nodes.find((n) => n.node.id === "marrow-bay");
   const saltwatch = layout.nodes.find((n) => n.node.id === "saltwatch-landing");
   const glassfen = layout.nodes.find((n) => n.node.id === "glassfen-crossing");
   assert.equal(marrow?.tier, "capital");
   assert.equal(marrow?.isCurrent, true);
+  assert.equal(marrow?.pinColor, "blue");
   assert.equal(saltwatch?.tier, "settlement");
   assert.equal(saltwatch?.isDiscovered, true);
   assert.equal(glassfen?.isRumored, true);
@@ -53,9 +45,9 @@ test("Atlas cartography builds deterministic Hollow Hour coastline, fog sectors,
   assert.equal(sluice?.status, "known");
   assert.equal(causeway?.status, "rumored");
 
-  // Fog sectors include rumored settlement and hidden shoal veil when directorOverlay is false
-  assert.ok(layout.fogSectors.length >= 2);
-  assert.ok(layout.fogSectors.some((f) => f.label === "Uncharted Shoals"));
+  // Atmospheric drifting particles and mythic deep-water creatures are populated
+  assert.ok(layout.particles.length > 0);
+  assert.ok(Array.isArray(layout.seaCreatures));
 
   // All computed labels stay safely inside SVG chart bounds
   for (const cn of layout.nodes) {
@@ -64,14 +56,13 @@ test("Atlas cartography builds deterministic Hollow Hour coastline, fog sectors,
   }
 });
 
-test("Atlas cartography tracks active journey along quadratic Bezier curve and reveals director secrets only when toggled", () => {
+test("Atlas cartography tracks active journey along quadratic Bezier curve and reveals director secrets cleanly", () => {
   const world = createHollowHourWorld();
   const state = createInitialProgress(world);
 
-  const visibleWithSecret = world.atlasNodes;
   const layout = buildAtlasCartographyLayout({
     world,
-    visibleNodes: visibleWithSecret,
+    visibleNodes: world.atlasNodes,
     discoveredIds: state.discoveredIds,
     currentNodeId: state.currentNodeId,
     journey: {
@@ -98,17 +89,13 @@ test("Atlas cartography tracks active journey along quadratic Bezier curve and r
   const midPt = pointOnRouteCurve(sluice, 0.5);
   assert.ok(Number.isFinite(midPt.x) && Number.isFinite(midPt.y));
 
-  // Director-only vault is exposed cleanly without fake Uncharted Shoals fog cover
   const belfry = layout.nodes.find((n) => n.node.id === "bell-vault");
   assert.equal(belfry?.tier, "vault");
   assert.equal(belfry?.isSecret, true);
-  assert.equal(
-    layout.fogSectors.some((f) => f.label === "Uncharted Shoals"),
-    false,
-  );
+  assert.equal(belfry?.pinColor, "red");
 });
 
-test("Atlas cartography procedurally frames custom World Architect worlds and supports both ink & paper palettes", () => {
+test("Atlas cartography builds layout for custom World Architect worlds and supports both ink & paper palettes", () => {
   let draft = createInitialArchitectDraft();
   draft = generateArchitectStage(draft, 2);
   draft = generateArchitectStage(draft, 3);
@@ -124,9 +111,9 @@ test("Atlas cartography procedurally frames custom World Architect worlds and su
     directorOverlay: false,
   });
 
-  assert.ok(layout.landPaths.length >= 1);
-  assert.ok(layout.landPaths[0].startsWith("M "));
+  assert.ok(layout.nodes.length >= 2);
   assert.ok(layout.routes.length >= 1);
+  assert.ok(layout.particles.length > 0);
 
   const ink = getAtlasPalette("ink");
   const paper = getAtlasPalette("paper");

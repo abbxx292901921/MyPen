@@ -1,5 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ImagePlus, Pencil, Plus, Shield, Sparkles, Trash2, Users } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ImagePlus,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Shield,
+  Shuffle,
+  Sparkles,
+  Trash2,
+  Users,
+} from "lucide-react";
 import {
   ATTR_FULL_NAMES,
   ATTR_LABELS,
@@ -8,13 +20,25 @@ import {
   SLOT_LABELS,
   SLOTS,
 } from "../../engine/config";
+import {
+  CHAR_ITEMS,
+  DEFAULT_PAPER_DOLL,
+  getPaperDollOptions,
+  PAPER_DOLL_LAYERS,
+  randomizePaperDoll,
+  sanitizePaperDoll,
+  selectNpcPaperDoll,
+  type CharLayerName,
+} from "../../engine/kenneyCatalog";
 import { cleanText, regenerateId, validateImageUploadFile } from "../../engine/security";
 import { clockLabel, equipItemToSlot, mod, proficiencyBonus } from "../../engine/state";
 import { getAsset, putAsset } from "../../services/db";
 import { AuroraAvatar } from "../AuroraAvatar";
+import { KenneyPaperDollCanvas } from "../KenneyPaperDollCanvas";
 import type {
   AppSettings,
   AttrKey,
+  CharacterPaperDoll,
   NpcRecord,
   SaveProgress,
   WorldDefinition,
@@ -40,8 +64,9 @@ const AssetPortraitThumb: React.FC<{
   assetId?: string | null;
   alt: string;
   fallbackInitial: string;
+  paperDoll?: CharacterPaperDoll | null;
   sizeClass?: string;
-}> = ({ assetId, alt, fallbackInitial, sizeClass = "w-10 h-10" }) => {
+}> = ({ assetId, alt, fallbackInitial, paperDoll, sizeClass = "w-10 h-10" }) => {
   const [url, setUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -74,6 +99,16 @@ const AssetPortraitThumb: React.FC<{
     );
   }
 
+  if (paperDoll) {
+    return (
+      <div
+        className={`${sizeClass} rounded-lg border border-[var(--line)] bg-[var(--panel)] grid place-items-center overflow-hidden shrink-0`}
+      >
+        <KenneyPaperDollCanvas paperDoll={paperDoll} size={44} label={alt} />
+      </div>
+    );
+  }
+
   return (
     <div
       aria-hidden="true"
@@ -82,6 +117,24 @@ const AssetPortraitThumb: React.FC<{
       {fallbackInitial}
     </div>
   );
+};
+
+const LAYER_LABELS: Record<CharLayerName, string> = {
+  baseBody: "Body",
+  pants: "Pants",
+  armor: "Armor",
+  head: "Head",
+  weapon: "Weapon",
+  shield: "Shield",
+};
+
+const LAYER_FIELD_MAP: Record<CharLayerName, keyof CharacterPaperDoll> = {
+  baseBody: "baseBodyId",
+  pants: "pantsId",
+  armor: "armorId",
+  head: "headId",
+  weapon: "weaponId",
+  shield: "shieldId",
 };
 
 export const SheetTab: React.FC<SheetTabProps> = ({
@@ -350,6 +403,7 @@ export const SheetTab: React.FC<SheetTabProps> = ({
                   assetId={state.protagonist.portraitAssetId}
                   alt={`${state.protagonist.name} portrait`}
                   fallbackInitial={state.protagonist.name.slice(0, 1).toUpperCase() || "P"}
+                  paperDoll={sanitizePaperDoll(state.protagonist.paperDoll)}
                   sizeClass="w-12 h-12"
                 />
                 <div className="min-w-0">
@@ -427,6 +481,146 @@ export const SheetTab: React.FC<SheetTabProps> = ({
             {portraitError && (
               <p className="mt-1.5 text-[11px] text-[var(--rose)]">{portraitError}</p>
             )}
+
+            {/* Paper-Doll Sprite Customizer */}
+            {(() => {
+              const currentDoll = sanitizePaperDoll(state.protagonist.paperDoll);
+              const cycleLayer = (layer: CharLayerName, delta: number) => {
+                const field = LAYER_FIELD_MAP[layer];
+                const rawOpts = getPaperDollOptions(layer).map((x) => ({
+                  id: x.id as string | null,
+                  name: x.name,
+                }));
+                const opts =
+                  layer === "weapon" || layer === "shield"
+                    ? [{ id: null, name: "None" }, ...rawOpts]
+                    : rawOpts;
+                const curVal = currentDoll[field];
+                const idx = Math.max(
+                  0,
+                  opts.findIndex((o) => o.id === curVal),
+                );
+                const next = opts[(idx + delta + opts.length) % opts.length];
+                const updated = sanitizePaperDoll({
+                  ...currentDoll,
+                  [field]: next.id,
+                });
+                void onUpdateState((prev) => ({
+                  ...prev,
+                  protagonist: { ...prev.protagonist, paperDoll: updated },
+                }));
+              };
+
+              const labelFor = (layer: CharLayerName) => {
+                const val = currentDoll[LAYER_FIELD_MAP[layer]];
+                if (!val) return "None";
+                const entry =
+                  layer === "baseBody"
+                    ? getPaperDollOptions("baseBody").find((x) => x.id === val)
+                    : CHAR_ITEMS.find((x) => x.id === val);
+                return entry?.name || String(val);
+              };
+
+              return (
+                <div
+                  data-testid="paper-doll-customizer"
+                  className="mt-3 pt-3 border-t border-[var(--line-soft)] space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] uppercase tracking-wider text-[var(--ink-faint)] font-medium">
+                      Paper Doll Sprite
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        data-testid="paper-doll-randomize"
+                        onClick={() => {
+                          const next = randomizePaperDoll(Date.now());
+                          void onUpdateState((prev) => ({
+                            ...prev,
+                            protagonist: { ...prev.protagonist, paperDoll: next },
+                          }));
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--line)] bg-[var(--panel)] text-[11px] text-[var(--ink-dim)] hover:text-[var(--brass)] hover:border-[var(--brass)] disabled:opacity-50"
+                      >
+                        <Shuffle className="w-3 h-3" aria-hidden="true" />
+                        <span>Randomize</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        data-testid="paper-doll-reset"
+                        onClick={() => {
+                          void onUpdateState((prev) => ({
+                            ...prev,
+                            protagonist: {
+                              ...prev.protagonist,
+                              paperDoll: { ...DEFAULT_PAPER_DOLL },
+                            },
+                          }));
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--line)] bg-[var(--panel)] text-[11px] text-[var(--ink-dim)] hover:text-[var(--ink)] disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                        <span>Reset</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <div className="w-20 h-20 rounded-xl border border-[var(--line)] bg-[#141922] grid place-items-center shrink-0">
+                      <KenneyPaperDollCanvas
+                        paperDoll={currentDoll}
+                        size={72}
+                        testId="paper-doll-canvas"
+                        label={`${state.protagonist.name} paper-doll sprite`}
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1">
+                      {PAPER_DOLL_LAYERS.map((layer) => (
+                        <div
+                          key={layer}
+                          className="flex items-center justify-between gap-1.5 text-[11px]"
+                        >
+                          <span className="text-[var(--ink-faint)] w-12 shrink-0">
+                            {LAYER_LABELS[layer]}
+                          </span>
+                          <div className="flex items-center gap-1 min-w-0 flex-1 justify-end">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              data-testid={`paper-doll-${layer}-prev`}
+                              aria-label={`Previous ${LAYER_LABELS[layer]}`}
+                              onClick={() => cycleLayer(layer, -1)}
+                              className="p-0.5 rounded border border-[var(--line)] bg-[var(--panel)] text-[var(--ink-dim)] hover:text-[var(--brass)] hover:border-[var(--brass)] disabled:opacity-50"
+                            >
+                              <ChevronLeft className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                            <span
+                              data-testid={`paper-doll-${layer}-value`}
+                              className="truncate text-[var(--ink)] text-center min-w-[84px] max-w-[110px]"
+                            >
+                              {labelFor(layer)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              data-testid={`paper-doll-${layer}-next`}
+                              aria-label={`Next ${LAYER_LABELS[layer]}`}
+                              onClick={() => cycleLayer(layer, 1)}
+                              className="p-0.5 rounded border border-[var(--line)] bg-[var(--panel)] text-[var(--ink-dim)] hover:text-[var(--brass)] hover:border-[var(--brass)] disabled:opacity-50"
+                            >
+                              <ChevronRight className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </>
         ) : (
           <form onSubmit={saveSheetEdit} className="space-y-2.5">
@@ -923,6 +1117,7 @@ export const SheetTab: React.FC<SheetTabProps> = ({
                     assetId={npc.portraitAssetId}
                     alt={`${npc.name} portrait`}
                     fallbackInitial={npc.name.slice(0, 1).toUpperCase() || "N"}
+                    paperDoll={selectNpcPaperDoll(npc.role, npc.id || npc.name)}
                     sizeClass="w-9 h-9"
                   />
                   <div className="min-w-0 flex-1">

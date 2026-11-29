@@ -1,7 +1,15 @@
 import { GENERATOR_VERSION } from "./config";
+import {
+  applyInteriorTemplate,
+  buildingStyleForTheme,
+  defaultWindowColumns,
+  pickInteriorTemplateKind,
+  themeForBiome,
+} from "./prefabs";
 import type {
+  AmbientCritter,
   BiomeId,
-  EdgeExit,
+  BuildingStyle,
   EncounterZone,
   MapPlan,
   NpcToken,
@@ -10,6 +18,7 @@ import type {
   TileMapData,
   TilePatch,
   WarpPoint,
+  WorldBiomeTheme,
 } from "./types";
 
 // Deterministic FNV-1a 32-bit hash for string seeds
@@ -37,71 +46,251 @@ export function mulberry32(seed: number): () => number {
 export const WALKABLE_TILES = new Set<TileKind>([
   "grass",
   "road",
+  "path",
+  "farmland",
+  "sand",
+  "flower",
+  "crop",
+  "rug",
   "floor",
   "door",
   "bridge",
   "dock",
   "exit",
   "shrine",
+  "stair_up",
+  "stair_down",
+  "ladder_up",
+  "ladder_down",
+]);
+
+const ELEVATION_PORTAL_TILES = new Set<TileKind>([
+  "stair_up",
+  "stair_down",
+  "ladder_up",
+  "ladder_down",
+  "door",
+  "exit",
 ]);
 
 export function isTileWalkable(tile: TileKind): boolean {
   return WALKABLE_TILES.has(tile);
 }
 
+export function canStepElevation(
+  map: Pick<TileMapData, "tiles" | "elevationGrid" | "width" | "height">,
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+): boolean {
+  if (toX < 0 || toY < 0 || toX >= map.width || toY >= map.height) return false;
+  if (!isTileWalkable(map.tiles[toY][toX])) return false;
+  if (!map.elevationGrid) return true;
+  const eFrom = map.elevationGrid[fromY]?.[fromX] ?? 0;
+  const eTo = map.elevationGrid[toY]?.[toX] ?? 0;
+  if (eFrom === eTo) return true;
+  if (Math.abs(eFrom - eTo) > 1) return false;
+  return (
+    ELEVATION_PORTAL_TILES.has(map.tiles[fromY][fromX]) ||
+    ELEVATION_PORTAL_TILES.has(map.tiles[toY][toX])
+  );
+}
+
+export function findNearestWalkableTile(
+  map: Pick<TileMapData, "tiles" | "elevationGrid" | "width" | "height" | "spawn">,
+  pos: { x: number; y: number },
+): { x: number; y: number } {
+  const w = map.width;
+  const h = map.height;
+  if (w <= 0 || h <= 0) return { x: 0, y: 0 };
+
+  const px = Math.max(0, Math.min(w - 1, Math.round(pos.x)));
+  const py = Math.max(0, Math.min(h - 1, Math.round(pos.y)));
+
+  const total = w * h;
+  const sx = Math.max(0, Math.min(w - 1, Math.round(map.spawn.x)));
+  const sy = Math.max(0, Math.min(h - 1, Math.round(map.spawn.y)));
+  const visited = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+
+  if (isTileWalkable(map.tiles[sy]?.[sx])) {
+    const startIdx = sy * w + sx;
+    visited[startIdx] = 1;
+    queue[tail++] = startIdx;
+    while (head < tail) {
+      const cur = queue[head++];
+      const cx = cur % w;
+      const cy = (cur - cx) / w;
+      if (cx + 1 < w) {
+        const n = cur + 1;
+        if (!visited[n] && canStepElevation(map, cx, cy, cx + 1, cy)) {
+          visited[n] = 1;
+          queue[tail++] = n;
+        }
+      }
+      if (cx - 1 >= 0) {
+        const n = cur - 1;
+        if (!visited[n] && canStepElevation(map, cx, cy, cx - 1, cy)) {
+          visited[n] = 1;
+          queue[tail++] = n;
+        }
+      }
+      if (cy + 1 < h) {
+        const n = cur + w;
+        if (!visited[n] && canStepElevation(map, cx, cy, cx, cy + 1)) {
+          visited[n] = 1;
+          queue[tail++] = n;
+        }
+      }
+      if (cy - 1 >= 0) {
+        const n = cur - w;
+        if (!visited[n] && canStepElevation(map, cx, cy, cx, cy - 1)) {
+          visited[n] = 1;
+          queue[tail++] = n;
+        }
+      }
+    }
+  }
+
+  if (visited[py * w + px] === 1 && isTileWalkable(map.tiles[py]?.[px])) {
+    return { x: px, y: py };
+  }
+
+  // Find closest reachable walkable tile to requested (px, py)
+  let bestX = -1;
+  let bestY = -1;
+  let bestDist = Infinity;
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      if (visited[y * w + x] !== 1 || !isTileWalkable(map.tiles[y][x])) continue;
+      const d = Math.abs(x - px) + Math.abs(y - py);
+      if (d < bestDist) {
+        bestDist = d;
+        bestX = x;
+        bestY = y;
+      }
+    }
+  }
+  if (bestX !== -1) return { x: bestX, y: bestY };
+
+  // Fallback if spawn itself was somehow isolated/unwalkable: nearest walkable tile
+  if (isTileWalkable(map.tiles[py]?.[px])) {
+    return { x: px, y: py };
+  }
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      if (!isTileWalkable(map.tiles[y][x])) continue;
+      const d = Math.abs(x - px) + Math.abs(y - py);
+      if (d < bestDist) {
+        bestDist = d;
+        bestX = x;
+        bestY = y;
+      }
+    }
+  }
+  return bestX !== -1 ? { x: bestX, y: bestY } : { x: sx, y: sy };
+}
+
 export function generateTileMapFromPlan(
   plan: MapPlan,
   patches: TilePatch[] = [],
 ): TileMapData {
-  const width = Math.max(8, Math.min(48, Math.round(plan.width)));
-  const height = Math.max(8, Math.min(48, Math.round(plan.height)));
+  // Compact Chunked Architecture: routes capped strictly at <= 200 on longest axis
+  const maxDim = plan.kind === "route" ? 200 : 48;
+  const width = Math.max(8, Math.min(maxDim, Math.round(plan.width)));
+  const height = Math.max(8, Math.min(maxDim, Math.round(plan.height)));
   const rng = mulberry32(plan.seed ^ (plan.generatorVersion * 31337));
+  const biomeTheme: WorldBiomeTheme = plan.biomeTheme || themeForBiome(plan.biome);
 
   const tiles: TileKind[][] = [];
-  const baseTile: TileKind =
-    plan.kind === "interior" ? "floor" : "grass";
+  const elevationGrid: number[][] = [];
+  const buildingStyleGrid: (BuildingStyle | null)[][] = [];
+  const windowMask: boolean[][] = [];
+  const baseTile: TileKind = plan.kind === "interior" ? "floor" : "grass";
 
   for (let y = 0; y < height; y += 1) {
     const row: TileKind[] = [];
+    const eRow: number[] = [];
+    const bRow: (BuildingStyle | null)[] = [];
+    const wRow: boolean[] = [];
     for (let x = 0; x < width; x += 1) {
       row.push(baseTile);
+      eRow.push(0);
+      bRow.push(null);
+      wRow.push(false);
     }
     tiles.push(row);
+    elevationGrid.push(eRow);
+    buildingStyleGrid.push(bRow);
+    windowMask.push(wRow);
   }
 
   if (plan.kind === "interior") {
-    buildInteriorLayout(tiles, width, height, plan, rng);
+    const template =
+      plan.interiorTemplate ||
+      pickInteriorTemplateKind(plan.biome, `${plan.id} ${plan.name}`, plan.seed);
+    applyInteriorTemplate(tiles, windowMask, width, height, template, plan.seed, rng);
   } else if (plan.kind === "route") {
-    buildRouteLayout(tiles, width, height, plan, rng);
+    buildRouteLayout(tiles, elevationGrid, width, height, plan, biomeTheme, rng);
   } else if (plan.kind === "pocket") {
-    buildPocketLayout(tiles, width, height, plan, rng);
+    buildPocketLayout(tiles, elevationGrid, width, height, plan, rng);
   } else {
-    buildSettlementLayout(tiles, width, height, plan, rng);
+    buildSettlementLayout(tiles, elevationGrid, width, height, plan, biomeTheme, rng);
   }
 
   const warps: WarpPoint[] = [];
 
-  // Place buildings and their doors
-  for (const b of plan.buildings || []) {
+  // Place buildings and their doors (with complete 3x3 roof rows + exterior windowColumns)
+  (plan.buildings || []).forEach((b, bIdx) => {
     const bx = clamp(b.x, 1, width - 4);
     const by = clamp(b.y, 1, height - 4);
     const bw = clamp(b.w, 3, width - bx - 1);
     const bh = clamp(b.h, 3, height - by - 1);
+    const roofRows = bh <= 3 ? 1 : Math.max(2, Math.floor(bh / 2));
+    const bStyle: BuildingStyle =
+      b.style || plan.buildingStyle || buildingStyleForTheme(biomeTheme, bIdx);
+    const doorOff = clamp(b.doorOffsetX ?? Math.floor(bw / 2), 1, bw - 2);
+    const winCols = new Set(defaultWindowColumns(bw, doorOff, b.windowColumns));
 
     for (let y = by; y < by + bh; y += 1) {
       for (let x = bx; x < bx + bw; x += 1) {
-        tiles[y][x] = y < by + Math.max(1, Math.floor(bh / 2)) ? "roof" : "wall";
+        const isRoof = y < by + roofRows;
+        tiles[y][x] = isRoof ? "roof" : "wall";
+        buildingStyleGrid[y][x] = bStyle;
+        if (b.elevation && b.elevation > 0) {
+          elevationGrid[y][x] = b.elevation;
+        }
+        const localX = x - bx;
+        if (!isRoof && y === by + bh - 1 && winCols.has(localX)) {
+          windowMask[y][x] = true;
+        } else if (!isRoof && bh >= 5 && y === by + bh - 2 && winCols.has(localX)) {
+          windowMask[y][x] = true;
+        }
       }
     }
 
-    const doorX = clamp(bx + (b.doorOffsetX ?? Math.floor(bw / 2)), bx + 1, bx + bw - 2);
+    const doorX = clamp(bx + doorOff, bx + 1, bx + bw - 2);
     const doorY = by + bh - 1;
     tiles[doorY][doorX] = "door";
+    windowMask[doorY][doorX] = false;
 
-    // Guarantee road approach in front of the door
+    // Guarantee road approach in front of the door + Cute Fantasy door framing
     if (doorY + 1 < height) {
       tiles[doorY + 1][doorX] = "road";
+      // Frame outside the building footprint only on open grass (preserves carve-guard-test)
+      if (width >= 20 && height >= 16) {
+        if (doorX - 1 >= 1 && tiles[doorY + 1][doorX - 1] === "grass") {
+          tiles[doorY + 1][doorX - 1] = bIdx % 2 === 0 ? "lamp" : "flower";
+        }
+        if (doorX + 1 < width - 1 && tiles[doorY + 1][doorX + 1] === "grass") {
+          tiles[doorY + 1][doorX + 1] = "flower";
+        }
+      }
     }
+
     warps.push({
       x: doorX,
       y: doorY,
@@ -109,14 +298,29 @@ export function generateTileMapFromPlan(
       targetSpawnX: 7,
       targetSpawnY: 8,
       label: `Enter ${b.name}`,
+      portalKind: "door",
+      gateStatus: "open",
     });
-  }
+  });
 
-  // Place edge/door exits
+  const isLargeRoute = plan.kind === "route" && width * height > 4096;
+
+  // Place edge / door / stair / ladder exits
   for (const ex of plan.exits || []) {
     const exX = clamp(ex.x, 0, width - 1);
     const exY = clamp(ex.y, 0, height - 1);
-    tiles[exY][exX] = ex.side === "door" ? "door" : "exit";
+    if (
+      ex.portalKind === "stair_up" ||
+      ex.portalKind === "stair_down" ||
+      ex.portalKind === "ladder_up" ||
+      ex.portalKind === "ladder_down"
+    ) {
+      tiles[exY][exX] = ex.portalKind;
+    } else {
+      tiles[exY][exX] = ex.side === "door" ? "door" : "exit";
+    }
+    windowMask[exY][exX] = false;
+
     warps.push({
       x: exX,
       y: exY,
@@ -124,15 +328,23 @@ export function generateTileMapFromPlan(
       targetSpawnX: ex.targetSpawnX,
       targetSpawnY: ex.targetSpawnY,
       label: ex.label,
+      portalKind: ex.portalKind || (ex.side === "door" ? "door" : "exit"),
+      gateStatus: ex.gateStatus || "open",
+      blockReason: ex.blockReason,
     });
-    carvePath(tiles, plan.spawn.x, plan.spawn.y, exX, exY);
+
+    if (isLargeRoute) {
+      connectPointToRouteSpine(tiles, elevationGrid, exX, exY, 2);
+    } else {
+      carvePath(tiles, elevationGrid, plan.spawn.x, plan.spawn.y, exX, exY);
+    }
   }
 
   // Ensure every building door is connected by road to spawn
   for (const warp of warps) {
     const approachY = Math.min(height - 1, warp.y + 1);
     if (plan.kind === "settlement") {
-      carvePath(tiles, plan.spawn.x, plan.spawn.y, warp.x, approachY);
+      carvePath(tiles, elevationGrid, plan.spawn.x, plan.spawn.y, warp.x, approachY);
     }
   }
 
@@ -146,7 +358,11 @@ export function generateTileMapFromPlan(
     if (p.kind === "rest" && plan.kind !== "interior") {
       tiles[py][px] = "shrine";
     }
-    carvePath(tiles, plan.spawn.x, plan.spawn.y, px, py);
+    if (isLargeRoute) {
+      connectPointToRouteSpine(tiles, elevationGrid, px, py, p.kind === "secret" ? 1 : 2);
+    } else {
+      carvePath(tiles, elevationGrid, plan.spawn.x, plan.spawn.y, px, py);
+    }
     return { ...p, x: px, y: py };
   });
 
@@ -160,13 +376,66 @@ export function generateTileMapFromPlan(
     return { ...n, x: nx, y: ny };
   });
 
-  // Ensure spawn tile is walkable
+  // Ensure spawn tile is walkable and matched to local elevation
   const spawn = {
     x: clamp(plan.spawn.x, 0, width - 1),
     y: clamp(plan.spawn.y, 0, height - 1),
   };
   if (!isTileWalkable(tiles[spawn.y][spawn.x])) {
     tiles[spawn.y][spawn.x] = plan.kind === "interior" ? "floor" : "road";
+  }
+
+  // Guarantee clear N-S ramp up onto highland-cliff town upper terrace before cliff rims are painted
+  if (plan.kind === "settlement" && biomeTheme === "highland-cliff" && width >= 24 && height >= 18) {
+    const roadY = Math.min(height - 4, Math.max(4, plan.spawn.y));
+    const midX = Math.floor(width / 2);
+    let rampX = -1;
+    for (let d = 0; d <= Math.floor(width / 2) - 2 && rampX === -1; d += 1) {
+      for (const candidate of d === 0 ? [midX] : [midX - d, midX + d]) {
+        if (candidate < 2 || candidate >= width - 2) continue;
+        let blocked = false;
+        for (let y = 2; y <= roadY; y += 1) {
+          const t = tiles[y][candidate];
+          if (t === "wall" || t === "roof" || t === "door" || t === "fence" || t === "water") {
+            blocked = true;
+            break;
+          }
+        }
+        if (!blocked) {
+          rampX = candidate;
+          break;
+        }
+      }
+    }
+    if (rampX !== -1) {
+      for (let y = 2; y <= roadY; y += 1) {
+        const cur = tiles[y][rampX];
+        if (cur !== "exit" && cur !== "door" && cur !== "shrine") {
+          tiles[y][rampX] = "road";
+        }
+      }
+    }
+  }
+
+  // Paint cliff edge rims on elevated tiles overlooking lower elevation
+  if (plan.kind !== "interior") {
+    for (let y = 1; y < height - 1; y += 1) {
+      for (let x = 1; x < width - 1; x += 1) {
+        if (elevationGrid[y][x] > elevationGrid[y + 1][x]) {
+          const cur = tiles[y][x];
+          if (cur === "road" || cur === "path" || cur === "bridge") {
+            tiles[y][x] = "stair_down";
+          } else if (
+            cur === "grass" ||
+            cur === "sand" ||
+            cur === "bush" ||
+            cur === "rock"
+          ) {
+            tiles[y][x] = "cliff";
+          }
+        }
+      }
+    }
   }
 
   // Apply deterministic patches saved by player/director
@@ -180,6 +449,11 @@ export function generateTileMapFromPlan(
       tiles[patch.y][patch.x] = patch.tile;
     }
   }
+
+  // Generate animated ambient critters (farm animals in towns, slimes/skeletons on routes/crypts)
+  const critters: AmbientCritter[] = plan.critters
+    ? [...plan.critters]
+    : generateAmbientCritters(tiles, plan, biomeTheme, width, height, rng);
 
   const encounterZones: EncounterZone[] =
     plan.kind === "route"
@@ -200,95 +474,100 @@ export function generateTileMapFromPlan(
     name: plan.name,
     kind: plan.kind,
     biome: plan.biome,
+    biomeTheme,
+    buildingStyle: plan.buildingStyle,
     width,
     height,
     seed: plan.seed,
     generatorVersion: plan.generatorVersion,
     tiles,
+    elevationGrid,
+    buildingStyleGrid,
+    windowMask,
     spawn,
     warps,
     pois,
     npcs,
+    critters,
     encounterZones,
   };
 }
 
-function buildInteriorLayout(
+function generateAmbientCritters(
   tiles: TileKind[][],
+  plan: MapPlan,
+  theme: WorldBiomeTheme,
   w: number,
   h: number,
-  plan: MapPlan,
   rng: () => number,
-): void {
-  for (let y = 0; y < h; y += 1) {
-    for (let x = 0; x < w; x += 1) {
-      if (y === 0 || y === h - 1 || x === 0 || x === w - 1) {
-        tiles[y][x] = "wall";
+): AmbientCritter[] {
+  const out: AmbientCritter[] = [];
+  if (plan.kind === "settlement" && w >= 22 && h >= 16) {
+    const farmCandidates: Array<{ x: number; y: number }> = [];
+    for (let y = 2; y < h - 3; y += 1) {
+      for (let x = 2; x < w - 2; x += 1) {
+        if (tiles[y][x] === "farmland" || (tiles[y][x] === "grass" && x > w - 8 && y > 3 && y < h - 5)) {
+          farmCandidates.push({ x, y });
+        }
       }
     }
+    const kinds: Array<AmbientCritter["kind"]> =
+      theme === "desert-badlands" ? ["sheep"] : ["cow", "sheep", "pig"];
+    for (let i = 0; i < Math.min(3, farmCandidates.length); i += 1) {
+      const idx = Math.floor((i + 0.5) * (farmCandidates.length / 3));
+      const pt = farmCandidates[idx];
+      if (!pt) continue;
+      out.push({
+        id: `${plan.id}-critter-${i}`,
+        kind: kinds[(plan.seed + i) % kinds.length],
+        x: pt.x,
+        y: pt.y,
+        patrolRadius: 2,
+        hostile: false,
+      });
+    }
+  } else if (plan.kind === "route") {
+    for (let i = 0; i < 4; i += 1) {
+      const cx = clamp(Math.floor(w * (0.2 + i * 0.2)), 4, w - 5);
+      const cy = clamp(Math.floor(h * (0.28 + (rng() - 0.5) * 0.35)), 4, h - 5);
+      if (isTileWalkable(tiles[cy][cx])) {
+        out.push({
+          id: `${plan.id}-wild-${i}`,
+          kind: plan.biome === "overlook" || i % 3 === 2 ? "skeleton" : "slime",
+          x: cx,
+          y: cy,
+          patrolRadius: 3,
+          hostile: true,
+        });
+      }
+    }
+  } else if (plan.kind === "interior" && /crypt|vault|cistern/i.test(plan.id)) {
+    out.push({
+      id: `${plan.id}-skel-0`,
+      kind: "skeleton",
+      x: clamp(Math.floor(w * 0.72), 2, w - 3),
+      y: clamp(Math.floor(h * 0.45), 2, h - 3),
+      patrolRadius: 2,
+      hostile: true,
+    });
   }
-  // Furniture & room-floor partitioning by biome
-  if (plan.biome === "interior-tavern") {
-    for (let x = 3; x <= 6 && x < w - 2; x += 1) tiles[3][x] = "counter";
-    if (w > 8 && h > 6) {
-      tiles[5][3] = "table";
-      tiles[5][9] = "table";
-      tiles[2][2] = "lamp";
-      tiles[2][w - 3] = "lamp";
-    }
-  } else if (plan.biome === "interior-shop") {
-    for (let x = 3; x < w - 3; x += 2) {
-      tiles[3][x] = "counter";
-    }
-    tiles[2][w - 3] = "lamp";
-  } else if (
-    plan.biome === "interior-stone" &&
-    w >= 14 &&
-    h >= 12 &&
-    /(vault|cistern|undercroft|dungeon|crypt)/i.test(plan.id)
-  ) {
-    // Dungeon / room-floor layer: split into stone chambers with arched passages & shallow drainage channels
-    const midX = Math.floor(w / 2);
-    const midY = Math.floor(h / 2);
-    for (let y = 1; y < h - 1; y += 1) {
-      if (y !== midY && y !== midY - 1 && y !== 3) {
-        tiles[y][midX] = "wall";
-      }
-    }
-    for (let x = 1; x < w - 1; x += 1) {
-      if (x !== 3 && x !== w - 4 && x !== midX) {
-        tiles[midY - 2][x] = "wall";
-      }
-    }
-    // Corner lamps & drainage water trough along upper corners
-    tiles[2][2] = "lamp";
-    tiles[2][w - 3] = "lamp";
-    tiles[h - 3][2] = "lamp";
-    if (w >= 16) {
-      tiles[1][midX - 2] = "water";
-      tiles[1][midX + 2] = "water";
-    }
-  } else {
-    tiles[2][2] = "lamp";
-    tiles[2][w - 3] = "lamp";
-    if (rng() > 0.3 && w > 8) {
-      tiles[5][5] = "table";
-    }
-  }
+  return out;
 }
 
 function buildSettlementLayout(
   tiles: TileKind[][],
+  elevationGrid: number[][],
   w: number,
   h: number,
   plan: MapPlan,
+  theme: WorldBiomeTheme,
   rng: () => number,
 ): void {
-  // Border trees / water for harbor
   const southExit = (plan.exits || []).find(
     (ex) => ex.side === "south" || ex.y >= h - 3,
   );
   const dockCenter = southExit ? clamp(southExit.x, 2, w - 3) : 4;
+  const isLargeTown = w >= 24 && h >= 18;
 
   for (let y = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1) {
@@ -297,74 +576,307 @@ function buildSettlementLayout(
         const onSouthExitPier =
           Boolean(southExit) && Math.abs(x - dockCenter) <= 1;
         tiles[y][x] = onMainDock || onSouthExitPier ? "dock" : "water";
+      } else if (plan.biome === "harbor" && y === h - 4 && theme === "riverland") {
+        tiles[y][x] = "sand";
       } else if (y === 0 || x === 0 || x === w - 1 || y === h - 1) {
         tiles[y][x] = "tree";
-      } else if (rng() < 0.08) {
-        tiles[y][x] = rng() < 0.5 ? "bush" : "tree";
+      } else if (
+        isLargeTown &&
+        (y === 1 || x === 1 || x === w - 2) &&
+        rng() < 0.72
+      ) {
+        // Thick natural forest perimeter around towns
+        tiles[y][x] = rng() < 0.45 ? "tree_small" : "tree";
+      } else if (theme === "desert-badlands" && rng() < 0.35) {
+        tiles[y][x] = rng() < 0.08 ? "rock" : "sand";
+      } else if (rng() < 0.075) {
+        const roll = rng();
+        tiles[y][x] =
+          roll < 0.35 ? "flower" : roll < 0.65 ? "bush" : roll < 0.85 ? "tree_small" : "tree";
       }
     }
   }
-  // Main plaza road
+
+  // Highland town upper north terrace (tier-1 plateau)
+  if (theme === "highland-cliff" && isLargeTown) {
+    for (let y = 1; y <= 5; y += 1) {
+      for (let x = 2; x < w - 2; x += 1) {
+        elevationGrid[y][x] = 1;
+      }
+    }
+  }
+
+  // Main town avenue / plaza
   const roadY = Math.min(h - 4, Math.max(4, plan.spawn.y));
   for (let x = 1; x < w - 1; x += 1) {
     tiles[roadY][x] = "road";
+    if (isLargeTown && roadY + 1 < h - 4 && Math.abs(x - Math.floor(w / 2)) <= 3) {
+      tiles[roadY + 1][x] = "road";
+    }
   }
+
   if (w > 12 && roadY > 3) {
     tiles[roadY - 1][Math.floor(w / 2)] = "lamp";
+  }
+
+  // Fenced farmland pasture pocket on larger towns (avoiding buildings/exits)
+  if (isLargeTown && (theme === "forested-town" || theme === "farmland-hamlet" || theme === "riverland")) {
+    const fx0 = w - 8;
+    const fy0 = Math.max(3, h - 9);
+    const fx1 = w - 3;
+    const fy1 = h - 5;
+    const blockedByBuilding = (plan.buildings || []).some(
+      (b) => b.x < fx1 + 2 && b.x + b.w + 1 > fx0 && b.y < fy1 + 2 && b.y + b.h + 1 > fy0,
+    );
+    if (!blockedByBuilding && fy1 > fy0 + 2) {
+      for (let y = fy0; y <= fy1; y += 1) {
+        for (let x = fx0; x <= fx1; x += 1) {
+          const onBorder = x === fx0 || x === fx1 || y === fy0 || y === fy1;
+          if (onBorder) {
+            if (!(x === fx0 && y === fy0 + 1)) {
+              tiles[y][x] = "fence";
+            }
+          } else {
+            tiles[y][x] = (x + y) % 2 === 0 ? "crop" : "farmland";
+          }
+        }
+      }
+    }
+  }
+}
+
+function stampBrush(
+  tiles: TileKind[][],
+  cx: number,
+  cy: number,
+  radius: number,
+  kind: TileKind,
+): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  const r2 = radius * radius;
+  const minY = Math.max(1, cy - radius);
+  const maxY = Math.min(h - 2, cy + radius);
+  const minX = Math.max(1, cx - radius);
+  const maxX = Math.min(w - 2, cx + radius);
+  for (let y = minY; y <= maxY; y += 1) {
+    for (let x = minX; x <= maxX; x += 1) {
+      const dx = x - cx;
+      const dy = y - cy;
+      if (dx * dx + dy * dy <= r2) {
+        const cur = tiles[y][x];
+        if (cur !== "exit" && cur !== "door" && cur !== "shrine") {
+          tiles[y][x] = kind;
+        }
+      }
+    }
+  }
+}
+
+function drawSplineRoad(
+  tiles: TileKind[][],
+  pts: Array<{ x: number; y: number }>,
+  halfWidth: number,
+): void {
+  if (pts.length < 2) return;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const segLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const steps = Math.max(8, Math.ceil(segLen * 1.5));
+    for (let s = 0; s <= steps; s += 1) {
+      const t = s / steps;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const x = Math.round(
+        0.5 *
+          (2 * p1.x +
+            (-p0.x + p2.x) * t +
+            (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+            (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
+      );
+      const y = Math.round(
+        0.5 *
+          (2 * p1.y +
+            (-p0.y + p2.y) * t +
+            (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
+            (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
+      );
+      stampBrush(tiles, x, y, halfWidth, "road");
+    }
   }
 }
 
 function buildRouteLayout(
   tiles: TileKind[][],
+  elevationGrid: number[][],
   w: number,
   h: number,
   plan: MapPlan,
+  theme: WorldBiomeTheme,
   rng: () => number,
 ): void {
   const horizontal = w >= h;
+  const exits = plan.exits || [];
+  const pStart =
+    exits[0] && (exits[0].x >= 0 || exits[0].y >= 0)
+      ? { x: clamp(exits[0].x, 0, w - 1), y: clamp(exits[0].y, 0, h - 1) }
+      : horizontal
+        ? { x: 0, y: Math.floor(h / 2) }
+        : { x: Math.floor(w / 2), y: 0 };
+  const pEnd =
+    exits[1] && (exits[1].x >= 0 || exits[1].y >= 0)
+      ? { x: clamp(exits[1].x, 0, w - 1), y: clamp(exits[1].y, 0, h - 1) }
+      : horizontal
+        ? { x: w - 1, y: Math.floor(h / 2) }
+        : { x: Math.floor(w / 2), y: h - 1 };
+
+  // 1. Wilderness cover & 2-tier elevation ridge terrace
+  const cliffFactor = plan.biome === "overlook" || plan.biome === "river-ford" ? 0.04 : 0.018;
   for (let y = 0; y < h; y += 1) {
+    const isRowBorder = y === 0 || y === h - 1;
     for (let x = 0; x < w; x += 1) {
-      if (y === 0 || y === h - 1 || x === 0 || x === w - 1) {
+      if (isRowBorder || x === 0 || x === w - 1) {
         tiles[y][x] = "tree";
-      } else if (rng() < 0.14) {
-        tiles[y][x] = rng() < 0.6 ? "tree" : "bush";
+      } else {
+        if (
+          (theme === "highland-cliff" || plan.biome === "overlook") &&
+          y > 3 &&
+          y < Math.floor(h * 0.42) &&
+          x > 4 &&
+          x < w - 5
+        ) {
+          elevationGrid[y][x] = y < Math.floor(h * 0.22) ? 2 : 1;
+        }
+        const roll = rng();
+        if (roll < 0.09) {
+          tiles[y][x] = "tree";
+        } else if (roll < 0.13) {
+          tiles[y][x] = "tree_small";
+        } else if (roll < 0.16) {
+          tiles[y][x] = "flower";
+        } else if (roll < 0.16 + cliffFactor) {
+          tiles[y][x] = "rock";
+        }
       }
     }
   }
-  if (horizontal) {
-    const midY = Math.floor(h / 2);
-    for (let x = 0; x < w; x += 1) {
-      tiles[midY][x] = "road";
-      tiles[midY - 1][x] = "road";
+
+  // 2. Winding main spline road + switchback bends between exits
+  const isLarge = w * h > 4096;
+  const roadRadius = isLarge ? 2 : 1;
+  const bendAmp = isLarge
+    ? Math.max(6, Math.floor(Math.min(w, h) * 0.2))
+    : Math.max(2, Math.floor(Math.min(w, h) * 0.16));
+
+  const spinePts: Array<{ x: number; y: number }> = [pStart];
+  const segments = isLarge ? 4 : 3;
+  for (let i = 1; i < segments; i += 1) {
+    const t = i / segments;
+    const bx = Math.round(pStart.x + (pEnd.x - pStart.x) * t);
+    const by = Math.round(pStart.y + (pEnd.y - pStart.y) * t);
+    const sign = i % 2 === 1 ? 1 : -1;
+    const offset = Math.round(sign * bendAmp * (0.65 + rng() * 0.45));
+    if (horizontal) {
+      spinePts.push({
+        x: clamp(bx, 2, w - 3),
+        y: clamp(by + offset, 4, h - 5),
+      });
+    } else {
+      spinePts.push({
+        x: clamp(bx + offset, 4, w - 5),
+        y: clamp(by, 2, h - 3),
+      });
     }
-    // Stream crossing with bridge
-    const streamX = Math.floor(w * 0.55);
+  }
+  spinePts.push(pEnd);
+
+  drawSplineRoad(tiles, spinePts, roadRadius);
+
+  // Flatten elevation along road spine + spawn so main travel stays smoothly terraced
+  for (let y = 1; y < h - 1; y += 1) {
+    for (let x = 1; x < w - 1; x += 1) {
+      if (tiles[y][x] === "road") elevationGrid[y][x] = 0;
+    }
+  }
+
+  for (const pt of [pStart, pEnd, plan.spawn]) {
+    stampBrush(tiles, clamp(pt.x, 1, w - 2), clamp(pt.y, 1, h - 2), roadRadius + 1, "road");
+    elevationGrid[clamp(pt.y, 0, h - 1)][clamp(pt.x, 0, w - 1)] = 0;
+  }
+
+  // 3. Scenic fork loop trail on large routes
+  if (spinePts.length >= 4 && Math.min(w, h) >= 24) {
+    const anchorA = spinePts[1];
+    const anchorB = spinePts[spinePts.length - 2];
+    const midFork = horizontal
+      ? {
+          x: Math.round((anchorA.x + anchorB.x) / 2),
+          y: clamp(Math.round((anchorA.y + anchorB.y) / 2 + bendAmp * 1.1), 5, h - 6),
+        }
+      : {
+          x: clamp(Math.round((anchorA.x + anchorB.x) / 2 + bendAmp * 1.1), 5, w - 6),
+          y: Math.round((anchorA.y + anchorB.y) / 2),
+        };
+    drawSplineRoad(tiles, [anchorA, midFork, anchorB], 1);
+    stampBrush(tiles, midFork.x, midFork.y, 3, "grass");
+    tiles[midFork.y][midFork.x] = "shrine";
+    elevationGrid[midFork.y][midFork.x] = 0;
+    if (midFork.x + 2 < w - 2) {
+      tiles[midFork.y][midFork.x + 2] = "lamp";
+    }
+  }
+
+  // 4. Meandering river / stream crossing with bridge decks over every road intersection
+  const riverHalfWidth = isLarge ? 1 : 0;
+  if (horizontal) {
+    const riverBaseX = Math.floor(w * 0.54);
     for (let y = 1; y < h - 1; y += 1) {
-      if (y === midY || y === midY - 1) {
-        tiles[y][streamX] = "bridge";
-      } else {
-        tiles[y][streamX] = "water";
+      const meander = Math.round(Math.sin(y * 0.16) * (isLarge ? 3 : 1));
+      for (let dx = -riverHalfWidth; dx <= riverHalfWidth; dx += 1) {
+        const rx = clamp(riverBaseX + meander + dx, 2, w - 3);
+        elevationGrid[y][rx] = 0;
+        const cur = tiles[y][rx];
+        if (cur === "road" || cur === "bridge") {
+          tiles[y][rx] = "bridge";
+        } else if (cur !== "exit" && cur !== "door" && cur !== "shrine") {
+          tiles[y][rx] = "water";
+        }
       }
     }
   } else {
-    const midX = Math.floor(w / 2);
-    for (let y = 0; y < h; y += 1) {
-      tiles[y][midX] = "road";
-      tiles[y][midX - 1] = "road";
-    }
-    const streamY = Math.floor(h * 0.55);
+    const riverBaseY = Math.floor(h * 0.54);
     for (let x = 1; x < w - 1; x += 1) {
-      if (x === midX || x === midX - 1) {
-        tiles[streamY][x] = "bridge";
-      } else {
-        tiles[streamY][x] = "water";
+      const meander = Math.round(Math.sin(x * 0.16) * (isLarge ? 3 : 1));
+      for (let dy = -riverHalfWidth; dy <= riverHalfWidth; dy += 1) {
+        const ry = clamp(riverBaseY + meander + dy, 2, h - 3);
+        elevationGrid[ry][x] = 0;
+        const cur = tiles[ry][x];
+        if (cur === "road" || cur === "bridge") {
+          tiles[ry][x] = "bridge";
+        } else if (cur !== "exit" && cur !== "door" && cur !== "shrine") {
+          tiles[ry][x] = "water";
+        }
       }
+    }
+  }
+
+  // 5. Roadside lanterns at bends
+  for (let i = 1; i < spinePts.length - 1; i += 1) {
+    const pt = spinePts[i];
+    const lx = clamp(pt.x + 2, 2, w - 3);
+    const ly = clamp(pt.y - 2, 2, h - 3);
+    if (tiles[ly][lx] === "grass" || tiles[ly][lx] === "bush" || tiles[ly][lx] === "flower") {
+      tiles[ly][lx] = "lamp";
     }
   }
 }
 
 function buildPocketLayout(
   tiles: TileKind[][],
+  elevationGrid: number[][],
   w: number,
   h: number,
   plan: MapPlan,
@@ -374,8 +886,8 @@ function buildPocketLayout(
     for (let x = 0; x < w; x += 1) {
       if (y === 0 || y === h - 1 || x === 0 || x === w - 1) {
         tiles[y][x] = "tree";
-      } else if (rng() < 0.16) {
-        tiles[y][x] = rng() < 0.5 ? "bush" : "tree";
+      } else if (rng() < 0.14) {
+        tiles[y][x] = rng() < 0.4 ? "flower" : rng() < 0.7 ? "tree_small" : "tree";
       }
     }
   }
@@ -386,7 +898,8 @@ function buildPocketLayout(
     }
   } else if (plan.biome === "overlook") {
     for (let x = 2; x < w - 2; x += 1) {
-      tiles[2][x] = "water";
+      elevationGrid[2][x] = 1;
+      tiles[2][x] = "cliff";
     }
   }
   const cx = Math.floor(w / 2);
@@ -394,13 +907,89 @@ function buildPocketLayout(
   for (let y = cy - 1; y <= cy + 1; y += 1) {
     for (let x = cx - 1; x <= cx + 1; x += 1) {
       tiles[y][x] = "grass";
+      elevationGrid[y][x] = 0;
     }
   }
   tiles[cy][cx] = "shrine";
 }
 
+function connectPointToRouteSpine(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  tx: number,
+  ty: number,
+  brushRadius: number,
+): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  const gx = clamp(tx, 0, w - 1);
+  const gy = clamp(ty, 0, h - 1);
+
+  let bestX = -1;
+  let bestY = -1;
+  const maxScan = Math.max(w, h);
+  for (let r = 1; r < maxScan && bestX === -1; r += 2) {
+    for (let dy = -r; dy <= r; dy += 2) {
+      const rem = r - Math.abs(dy);
+      for (const dx of rem === 0 ? [0] : [-rem, rem]) {
+        const cx = gx + dx;
+        const cy = gy + dy;
+        if (cx < 1 || cy < 1 || cx >= w - 1 || cy >= h - 1) continue;
+        const t = tiles[cy][cx];
+        if (t === "road" || t === "bridge") {
+          bestX = cx;
+          bestY = cy;
+          break;
+        }
+      }
+      if (bestX !== -1) break;
+    }
+  }
+
+  if (bestX === -1) return;
+
+  let cx = bestX;
+  let cy = bestY;
+  const paintTile = (rx: number, ry: number) => {
+    for (let oy = 0; oy < brushRadius; oy += 1) {
+      for (let ox = 0; ox < brushRadius; ox += 1) {
+        const px = clamp(rx + ox, 0, w - 1);
+        const py = clamp(ry + oy, 0, h - 1);
+        elevationGrid[py][px] = 0;
+        const cur = tiles[py][px];
+        if (
+          cur === "exit" ||
+          cur === "door" ||
+          cur === "shrine" ||
+          cur === "bridge" ||
+          cur === "dock" ||
+          ELEVATION_PORTAL_TILES.has(cur)
+        ) {
+          continue;
+        }
+        tiles[py][px] = cur === "water" ? "bridge" : "road";
+      }
+    }
+  };
+
+  let step = 0;
+  while (cx !== gx || cy !== gy) {
+    paintTile(cx, cy);
+    step += 1;
+    const dx = gx - cx;
+    const dy = gy - cy;
+    if (dx !== 0 && (dy === 0 || step % 2 === 0)) {
+      cx += dx > 0 ? 1 : -1;
+    } else if (dy !== 0) {
+      cy += dy > 0 ? 1 : -1;
+    }
+  }
+  paintTile(gx, gy);
+}
+
 function carvePath(
   tiles: TileKind[][],
+  elevationGrid: number[][],
   sx: number,
   sy: number,
   tx: number,
@@ -421,9 +1010,14 @@ function carvePath(
       cur === "shrine" ||
       cur === "bridge" ||
       cur === "dock" ||
-      cur === "floor"
+      cur === "floor" ||
+      cur === "rug" ||
+      ELEVATION_PORTAL_TILES.has(cur)
     ) {
       return;
+    }
+    if (elevationGrid[cy][cx] > 0) {
+      elevationGrid[cy][cx] = 0;
     }
     if (cur === "water") {
       tiles[cy][cx] = "bridge";
@@ -432,9 +1026,22 @@ function carvePath(
     tiles[cy][cx] = "road";
   };
 
-  // Dijkstra/0-1 style shortest path that avoids buildings (roof/wall/counter/table)
-  // so roads route cleanly around structures rather than punching holes through roofs.
   const total = w * h;
+  if (total > 4096) {
+    let x = startX;
+    let y = startY;
+    while (x !== gx || y !== gy) {
+      makeRoad(x, y);
+      if (Math.abs(gx - x) >= Math.abs(gy - y) && x !== gx) {
+        x += x < gx ? 1 : -1;
+      } else if (y !== gy) {
+        y += y < gy ? 1 : -1;
+      }
+    }
+    makeRoad(gx, gy);
+    return;
+  }
+
   const dist = new Int32Array(total).fill(1_000_000);
   const prev = new Int32Array(total).fill(-1);
   const startIdx = startY * w + startX;
@@ -450,7 +1057,6 @@ function carvePath(
   ];
 
   while (queue.length > 0) {
-    // Small grids (<=48x48), pop minimum-cost element
     let bestPos = 0;
     for (let i = 1; i < queue.length; i += 1) {
       if (dist[queue[i]] < dist[queue[bestPos]]) bestPos = i;
@@ -469,13 +1075,22 @@ function carvePath(
       let stepCost = 1;
       if (nx === gx && ny === gy) {
         stepCost = 1;
-      } else if (tile === "roof" || tile === "wall" || tile === "counter" || tile === "table") {
-        stepCost = 500; // strongly avoid cutting through buildings or furniture
-      } else if (tile === "water") {
-        stepCost = 8; // prefer land/dock over water unless needed
-      } else if (tile === "tree" || tile === "bush" || tile === "lamp") {
+      } else if (
+        tile === "roof" ||
+        tile === "wall" ||
+        tile === "counter" ||
+        tile === "table" ||
+        tile === "shelf" ||
+        tile === "hearth" ||
+        tile === "bed" ||
+        tile === "stool"
+      ) {
+        stepCost = 500;
+      } else if (tile === "water" || tile === "cliff" || tile === "fence") {
+        stepCost = 8;
+      } else if (tile === "tree" || tile === "tree_small" || tile === "bush" || tile === "rubble" || tile === "lamp") {
         stepCost = 3;
-      } else if (tile === "road" || tile === "dock" || tile === "bridge" || tile === "floor") {
+      } else if (tile === "road" || tile === "path" || tile === "dock" || tile === "bridge" || tile === "floor" || tile === "rug") {
         stepCost = 1;
       } else {
         stepCost = 2;
@@ -501,7 +1116,6 @@ function carvePath(
     return;
   }
 
-  // Fallback L-path if unreachable
   let x = startX;
   let y = startY;
   while (x !== gx) {
@@ -523,6 +1137,7 @@ export interface PocketMapSeedInput {
   routeSeed: number;
   biome: BiomeId;
   returnMapId: string;
+  returnSpawn?: { x: number; y: number };
 }
 
 const POCKET_ARCHETYPES: Array<{
@@ -604,8 +1219,8 @@ export function generatePocketMap(input: PocketMapSeedInput): {
         x: 0,
         y: 5,
         targetMapId: input.returnMapId,
-        targetSpawnX: 10,
-        targetSpawnY: 7,
+        targetSpawnX: input.returnSpawn?.x ?? 10,
+        targetSpawnY: input.returnSpawn?.y ?? 7,
         label: `Return to ${input.routeName}`,
       },
     ],
@@ -618,45 +1233,73 @@ export function generatePocketMap(input: PocketMapSeedInput): {
   };
 }
 
-// Verify BFS reachability from spawn to every warp and POI
+// Verify fast typed-array BFS reachability from spawn to every warp and POI (enforcing elevation checks)
 export function verifyMapReachability(map: TileMapData): {
   ok: boolean;
   unreachableTargets: string[];
 } {
-  const visited = new Set<string>();
-  const queue: Array<{ x: number; y: number }> = [map.spawn];
-  visited.add(`${map.spawn.x},${map.spawn.y}`);
+  const w = map.width;
+  const h = map.height;
+  const total = w * h;
+  const visited = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
 
-  const dirs = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ];
+  const sx = clamp(map.spawn.x, 0, w - 1);
+  const sy = clamp(map.spawn.y, 0, h - 1);
+  const startIdx = sy * w + sx;
+  visited[startIdx] = 1;
+  queue[tail++] = startIdx;
 
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    for (const [dx, dy] of dirs) {
-      const nx = cur.x + dx;
-      const ny = cur.y + dy;
-      if (nx < 0 || ny < 0 || nx >= map.width || ny >= map.height) continue;
-      const k = `${nx},${ny}`;
-      if (visited.has(k)) continue;
-      if (!isTileWalkable(map.tiles[ny][nx])) continue;
-      visited.add(k);
-      queue.push({ x: nx, y: ny });
+  while (head < tail) {
+    const cur = queue[head++];
+    const cx = cur % w;
+    const cy = (cur - cx) / w;
+
+    if (cx + 1 < w) {
+      const n = cur + 1;
+      if (!visited[n] && canStepElevation(map, cx, cy, cx + 1, cy)) {
+        visited[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (cx - 1 >= 0) {
+      const n = cur - 1;
+      if (!visited[n] && canStepElevation(map, cx, cy, cx - 1, cy)) {
+        visited[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (cy + 1 < h) {
+      const n = cur + w;
+      if (!visited[n] && canStepElevation(map, cx, cy, cx, cy + 1)) {
+        visited[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (cy - 1 >= 0) {
+      const n = cur - w;
+      if (!visited[n] && canStepElevation(map, cx, cy, cx, cy - 1)) {
+        visited[n] = 1;
+        queue[tail++] = n;
+      }
     }
   }
 
   const unreachableTargets: string[] = [];
-  for (const w of map.warps) {
-    if (!visited.has(`${w.x},${w.y}`)) {
-      unreachableTargets.push(`warp:${w.label}`);
+  for (const warp of map.warps) {
+    const wx = clamp(warp.x, 0, w - 1);
+    const wy = clamp(warp.y, 0, h - 1);
+    if (!visited[wy * w + wx]) {
+      unreachableTargets.push(`warp:${warp.label}`);
     }
   }
-  for (const p of map.pois) {
-    if (!visited.has(`${p.x},${p.y}`)) {
-      unreachableTargets.push(`poi:${p.name}`);
+  for (const poi of map.pois) {
+    const px = clamp(poi.x, 0, w - 1);
+    const py = clamp(poi.y, 0, h - 1);
+    if (!visited[py * w + px]) {
+      unreachableTargets.push(`poi:${poi.name}`);
     }
   }
 

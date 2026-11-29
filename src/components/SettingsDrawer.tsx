@@ -3,6 +3,7 @@ import { CheckCircle2, RefreshCw, X, AlertTriangle } from "lucide-react";
 import { PROVIDER_PRESETS } from "../engine/config";
 import { fetchModels, testConnection } from "../engine/llm";
 import type { AppSettings, ProviderPresetId } from "../engine/types";
+import { AssetDebug } from "./AssetDebug";
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -21,6 +22,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [statusError, setStatusError] = useState<boolean>(false);
   const [testing, setTesting] = useState(false);
+  const [assetDebugOpen, setAssetDebugOpen] = useState(false);
 
   if (!open) return null;
 
@@ -451,9 +453,22 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 className="accent-[var(--brass)]"
               />
             </label>
+
+            <div className="pt-1">
+              <button
+                type="button"
+                data-testid="open-asset-debug-btn"
+                onClick={() => setAssetDebugOpen(true)}
+                className="w-full px-3 py-2 rounded-lg bg-[var(--bg-2)] hover:bg-[var(--bg-3)] border border-[var(--line-soft)] text-xs text-left text-[var(--ink)] flex items-center justify-between transition"
+              >
+                <span>Inspect Verified Tile &amp; Sprite Swatches (AssetDebug)</span>
+                <span className="text-[11px] text-[var(--brass)]">Open</span>
+              </button>
+            </div>
           </section>
         </div>
       </div>
+      <AssetDebug open={assetDebugOpen} onClose={() => setAssetDebugOpen(false)} />
     </div>
   );
 };

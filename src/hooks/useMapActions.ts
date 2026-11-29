@@ -15,7 +15,11 @@ import {
   type TacticalAction,
 } from "../engine/tactical";
 import { ensureNodeMapHydrated } from "../engine/continentGen";
-import { generatePocketMap } from "../engine/tileMapGen";
+import {
+  findNearestWalkableTile,
+  generatePocketMap,
+  generateTileMapFromPlan,
+} from "../engine/tileMapGen";
 import { putSave } from "../services/db";
 import type { WorkspaceView } from "../components/HeaderBar";
 import type {
@@ -82,8 +86,16 @@ export function useMapActions({
       spawnY: number,
       label: string,
       nodeId?: string,
+      opts?: { gateStatus?: "open" | "gated" | "unbuilt_stub"; blockReason?: string },
     ) => {
       if (!activeSave || !activeWorld || busy) return;
+      if (opts?.gateStatus === "gated" || opts?.gateStatus === "unbuilt_stub") {
+        showToast(
+          opts.blockReason || `${label} is currently sealed or impassable.`,
+          "warn",
+        );
+        return;
+      }
       const initialPlan = activeWorld.mapPlans[targetMapId];
       if (!initialPlan) {
         showToast(`Destination map "${targetMapId}" is not available yet.`, "warn");
@@ -99,13 +111,22 @@ export function useMapActions({
         ? activeSave.discoveredIds
         : [...activeSave.discoveredIds, nextNodeId];
 
+      const targetMap = generateTileMapFromPlan(
+        plan,
+        activeSave.mapPatches[plan.id] || [],
+      );
+      const safeSpawn = findNearestWalkableTile(targetMap, {
+        x: spawnX,
+        y: spawnY,
+      });
+
       const applied = applyDelta(activeSave, { time: { advance_minutes: 3 } });
       const next: SaveProgress = {
         ...applied.state,
         currentMapId: plan.id,
         currentNodeId: nextNodeId,
         location: plan.name || label,
-        playerPos: { x: spawnX, y: spawnY },
+        playerPos: safeSpawn,
         discoveredIds,
         journey: plan.kind === "route" ? activeSave.journey : null,
       };
@@ -150,11 +171,20 @@ export function useMapActions({
             lastLookAroundBeat: null,
           };
           const routePlan = activeWorld.mapPlans[route.mapPlanId];
+          const routeSpawn = routePlan
+            ? findNearestWalkableTile(
+                generateTileMapFromPlan(
+                  routePlan,
+                  applied.state.mapPatches[routePlan.id] || [],
+                ),
+                routePlan.spawn,
+              )
+            : applied.state.playerPos;
           const next: SaveProgress = {
             ...applied.state,
             currentMapId: routePlan?.id || applied.state.currentMapId,
             location: routePlan?.name || route.name,
-            playerPos: routePlan ? { ...routePlan.spawn } : applied.state.playerPos,
+            playerPos: routeSpawn,
             journey,
             activeEncounter: encounter,
           };
@@ -178,12 +208,21 @@ export function useMapActions({
         const applied = applyDelta(activeSave, {
           time: { advance_minutes: route.length * 25 },
         });
+        const destSpawn = destPlan
+          ? findNearestWalkableTile(
+              generateTileMapFromPlan(
+                destPlan,
+                applied.state.mapPatches[destPlan.id] || [],
+              ),
+              destPlan.spawn,
+            )
+          : activeSave.playerPos;
         const next: SaveProgress = {
           ...applied.state,
           currentNodeId: destId,
           currentMapId: destPlan?.id || activeSave.currentMapId,
           location: destPlan?.name || hydratedDestNode?.name || activeSave.location,
-          playerPos: destPlan ? { ...destPlan.spawn } : activeSave.playerPos,
+          playerPos: destSpawn,
           discoveredIds: activeSave.discoveredIds.includes(destId)
             ? activeSave.discoveredIds
             : [...activeSave.discoveredIds, destId],
@@ -217,6 +256,17 @@ export function useMapActions({
           ? createEncounterFromRouteEvent(activeSave, route, ev, 0)
           : activeSave.activeEncounter;
 
+      const walkSpawn =
+        mode === "walk" && routePlan
+          ? findNearestWalkableTile(
+              generateTileMapFromPlan(
+                routePlan,
+                activeSave.mapPatches[routePlan.id] || [],
+              ),
+              routePlan.spawn,
+            )
+          : activeSave.playerPos;
+
       const next: SaveProgress = {
         ...activeSave,
         journey,
@@ -225,8 +275,7 @@ export function useMapActions({
           mode === "walk" && routePlan ? routePlan.id : activeSave.currentMapId,
         location:
           mode === "walk" && routePlan ? routePlan.name : `Traveling ${route.name}`,
-        playerPos:
-          mode === "walk" && routePlan ? { ...routePlan.spawn } : activeSave.playerPos,
+        playerPos: walkSpawn,
       };
       await persistSaveAndCache(next);
       showToast(
@@ -284,12 +333,21 @@ export function useMapActions({
         const destPlan = destNode?.mapId
           ? hydrated.world.mapPlans[destNode.mapId]
           : null;
+        const destSpawn = destPlan
+          ? findNearestWalkableTile(
+              generateTileMapFromPlan(
+                destPlan,
+                applied.state.mapPatches[destPlan.id] || [],
+              ),
+              destPlan.spawn,
+            )
+          : applied.state.playerPos;
         const next: SaveProgress = {
           ...applied.state,
           currentNodeId: j.toId,
           currentMapId: destPlan?.id || applied.state.currentMapId,
           location: destPlan?.name || destNode?.name || applied.state.location,
-          playerPos: destPlan ? { ...destPlan.spawn } : applied.state.playerPos,
+          playerPos: destSpawn,
           discoveredIds: applied.state.discoveredIds.includes(j.toId)
             ? applied.state.discoveredIds
             : [...applied.state.discoveredIds, j.toId],
@@ -341,6 +399,7 @@ export function useMapActions({
     const j = activeSave.journey;
     const route = activeWorld.routes.find((r) => r.id === j.routeId);
     if (!route) return;
+    const routePlan = activeWorld.mapPlans[route.mapPlanId];
     const pocket = generatePocketMap({
       routeId: route.id,
       routeName: route.name,
@@ -348,6 +407,7 @@ export function useMapActions({
       routeSeed: route.seed,
       biome: route.biome,
       returnMapId: route.mapPlanId,
+      returnSpawn: routePlan?.spawn,
     });
     const pocketKey = pocket.key;
     const discoveredPocketKeys = activeSave.discoveredPocketKeys.includes(
@@ -422,10 +482,56 @@ export function useMapActions({
 
   const handleInspectPoi = useCallback(
     (poi: PoiInteraction) => {
+      if (poi.kind === "secret" && activeSave) {
+        const secretKey = poi.secretKey || poi.id;
+        const alreadyDiscovered =
+          activeSave.discoveredPocketKeys.includes(secretKey) ||
+          Boolean(activeSave.flags[secretKey]);
+        let discoveredIds = activeSave.discoveredIds;
+        let discoveredAnyNode = false;
+        if (poi.revealNodeId && !discoveredIds.includes(poi.revealNodeId)) {
+          discoveredIds = [...discoveredIds, poi.revealNodeId];
+          discoveredAnyNode = true;
+          if (activeWorld) {
+            const hydrated = ensureNodeMapHydrated(activeWorld, poi.revealNodeId);
+            if (hydrated.changed) {
+              void persistWorldAndCache(hydrated.world);
+            }
+          }
+        }
+        if (!alreadyDiscovered || discoveredAnyNode) {
+          const nextPocketKeys = activeSave.discoveredPocketKeys.includes(secretKey)
+            ? activeSave.discoveredPocketKeys
+            : [...activeSave.discoveredPocketKeys, secretKey];
+          const nextSave: SaveProgress = {
+            ...activeSave,
+            discoveredIds,
+            discoveredPocketKeys: nextPocketKeys,
+            flags: { ...activeSave.flags, [secretKey]: true },
+            updatedAt: Date.now(),
+          };
+          void persistSaveAndCache(nextSave);
+          showToast(
+            poi.revealNodeId
+              ? `Discovered ${poi.name} — new site charted on the Regional Atlas!`
+              : `Discovered ${poi.name}.`,
+            "info",
+          );
+        }
+      }
       if (viewMode === "map") setViewMode("split");
       void runTurn(`Inspect ${poi.name}: ${poi.description}`);
     },
-    [runTurn, setViewMode, viewMode],
+    [
+      activeSave,
+      activeWorld,
+      persistSaveAndCache,
+      persistWorldAndCache,
+      runTurn,
+      setViewMode,
+      showToast,
+      viewMode,
+    ],
   );
 
   const handleResolveNarrativeEncounter = useCallback(

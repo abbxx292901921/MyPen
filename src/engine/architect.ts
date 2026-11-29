@@ -6,10 +6,12 @@ import {
   rasterizeGeographyToContinent,
   validateAndSanitizeGeographySpec,
 } from "./continentGen";
+import { DEFAULT_PAPER_DOLL } from "./kenneyCatalog";
 import { streamChat, validateConnectionPreflight } from "./llm";
 import type { PromptMessage } from "./prompt";
 import { hashString, verifyMapReachability, generateTileMapFromPlan } from "./tileMapGen";
 import { cleanText, slugify } from "./security";
+import { buildWorldChunkGraphAndRegionBiomeGrid, verifyWorldChunkGraph } from "./worldGraph";
 import type {
   AppSettings,
   ArchitectDraft,
@@ -48,6 +50,7 @@ export function createInitialArchitectDraft(): ArchitectDraft {
         level: 1,
         xp: 0,
         portraitAssetId: null,
+        paperDoll: { ...DEFAULT_PAPER_DOLL },
       },
       attributes: {
         str: DND_5E_STANDARD_ARRAY[5], // 8
@@ -160,6 +163,7 @@ export function generateArchitectStage(
         grid,
         seedInfo,
         cast: next.bible?.cast || [],
+        gridSeed: effectiveSeed,
       });
       next.geographySpec = spec;
       next.customContinent = grid;
@@ -266,6 +270,9 @@ export function validateArchitectDraft(draft: ArchitectDraft): string[] {
     if (plan.kind === "settlement" && (!plan.exits || plan.exits.length === 0)) {
       issues.push(`Settlement "${plan.name}" has no outgoing exits.`);
     }
+    if (plan.kind === "route" && (plan.width > 200 || plan.height > 200)) {
+      issues.push(`Route chunk "${plan.name}" exceeds compact 200-tile cap (${plan.width}x${plan.height}).`);
+    }
     const mapData = generateTileMapFromPlan(plan);
     const check = verifyMapReachability(mapData);
     if (!check.ok) {
@@ -274,6 +281,29 @@ export function validateArchitectDraft(draft: ArchitectDraft): string[] {
       );
     }
   }
+
+  // Validate WorldChunkGraph invariants
+  const { chunkGraph } = buildWorldChunkGraphAndRegionBiomeGrid({
+    id: draft.id,
+    version: 1,
+    title: draft.seed.title,
+    place: draft.seed.place,
+    premise: draft.seed.premise,
+    tone: draft.seed.tone,
+    generatorVersion: GENERATOR_VERSION,
+    seed: 1,
+    director: { name: "Aurora", title: "World Director", style: "", voiceNote: "" },
+    startingLocationId: atlas.nodes[0].id,
+    startingMapId: atlas.nodes[0].mapId || "",
+    atlasNodes: atlas.nodes,
+    routes: atlas.routes,
+    mapPlans: atlas.mapPlans,
+    lore: draft.lore || [],
+    npcTemplates: draft.bible?.cast || [],
+    questTemplates: draft.quests || [],
+    continentGrid: draft.customContinent || undefined,
+  });
+  issues.push(...verifyWorldChunkGraph(chunkGraph, atlas.mapPlans));
 
   for (const quest of draft.quests || []) {
     if (quest.targetNodeId && !seenNodeIds.has(quest.targetNodeId)) {
@@ -288,8 +318,11 @@ export function canonizeArchitectDraft(draft: ArchitectDraft): {
   world: WorldDefinition;
   openingProse: string;
 } {
+  const hasPlans = Boolean(
+    draft.atlas && Object.keys(draft.atlas.mapPlans || {}).length > 0,
+  );
   let completed =
-    draft.atlas && draft.bible && draft.quests && draft.openingProse
+    draft.atlas && hasPlans && draft.bible && draft.quests && draft.openingProse
       ? draft
       : generateArchitectStage(
           generateArchitectStage(
@@ -302,7 +335,7 @@ export function canonizeArchitectDraft(draft: ArchitectDraft): {
           7,
         );
 
-  if (!completed.atlas) {
+  if (!completed.atlas || Object.keys(completed.atlas.mapPlans || {}).length === 0) {
     completed = generateArchitectStage(completed, 3);
   }
 
@@ -352,6 +385,10 @@ export function canonizeArchitectDraft(draft: ArchitectDraft): {
     geographySpec: completed.geographySpec || undefined,
     continentGrid,
   };
+
+  const { chunkGraph, regionBiomeGrid } = buildWorldChunkGraphAndRegionBiomeGrid(world);
+  world.chunkGraph = chunkGraph;
+  world.regionBiomeGrid = regionBiomeGrid;
 
   return {
     world,
@@ -684,6 +721,7 @@ export function parseArchitectStageResponse(
         grid,
         seedInfo,
         cast: next.bible?.cast || [],
+        gridSeed: effectiveSeed,
       });
 
       next.geographySpec = spec;

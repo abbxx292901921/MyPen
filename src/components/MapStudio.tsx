@@ -7,7 +7,6 @@ import {
   Footprints,
   ImagePlus,
   MapPin,
-  Move,
   Navigation,
   Paintbrush,
   Rocket,
@@ -27,6 +26,7 @@ import {
   validateCustomMapImport,
 } from "../engine/continentGen";
 import {
+  findNearestWalkableTile,
   generateTileMapFromPlan,
   generatePocketMap,
 } from "../engine/tileMapGen";
@@ -100,6 +100,7 @@ interface MapStudioProps {
     spawnY: number,
     label: string,
     nodeId?: string,
+    opts?: { gateStatus?: WarpPoint["gateStatus"]; blockReason?: string },
   ) => Promise<void>;
   onStartJourney: (
     route: RouteDefinition,
@@ -139,19 +140,12 @@ export const MapStudio: React.FC<MapStudioProps> = ({
     state.currentNodeId || world.startingLocationId,
   );
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
-  const [editPinsMode, setEditPinsMode] = useState(false);
   const [sandboxMode, setSandboxMode] = useState(false);
   const [sandboxTool, setSandboxTool] = useState<SandboxTool>({
     kind: "terrain",
     terrain: "grass",
   });
   const [sandboxStatus, setSandboxStatus] = useState<string | null>(null);
-  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
-  const [dragPos, setDragPos] = useState<{
-    nodeId: string;
-    x: number;
-    y: number;
-  } | null>(null);
   const [bgImageUrl, setBgImageUrl] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const bgUploadRef = useRef<HTMLInputElement | null>(null);
@@ -194,6 +188,7 @@ export const MapStudio: React.FC<MapStudioProps> = ({
     if (state.currentMapId.startsWith("pocket:") && state.journey) {
       const route = world.routes.find((r) => r.id === state.journey?.routeId);
       if (route) {
+        const returnPlan = world.mapPlans[route.mapPlanId];
         const pocket = generatePocketMap({
           routeId: route.id,
           routeName: route.name,
@@ -201,6 +196,7 @@ export const MapStudio: React.FC<MapStudioProps> = ({
           routeSeed: route.seed,
           biome: route.biome,
           returnMapId: route.mapPlanId,
+          returnSpawn: returnPlan?.spawn,
         });
         return pocket.data;
       }
@@ -212,6 +208,14 @@ export const MapStudio: React.FC<MapStudioProps> = ({
     if (!plan) return null;
     return generateTileMapFromPlan(plan, state.mapPatches[plan.id] || []);
   }, [world, state.currentMapId, state.journey, state.mapPatches]);
+
+  const safePlayerPos = useMemo(
+    () =>
+      activeTileMap
+        ? findNearestWalkableTile(activeTileMap, state.playerPos)
+        : state.playerPos,
+    [activeTileMap, state.playerPos],
+  );
 
   const visibleNodes = useMemo(() => {
     return world.atlasNodes.filter((n) => {
@@ -259,38 +263,6 @@ export const MapStudio: React.FC<MapStudioProps> = ({
     [world],
   );
 
-  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!editPinsMode || !draggingNodeId || !svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const x = Math.round(
-      Math.max(40, Math.min(960, ((e.clientX - rect.left) / rect.width) * 1000)),
-    );
-    const y = Math.round(
-      Math.max(40, Math.min(600, ((e.clientY - rect.top) / rect.height) * 640)),
-    );
-    setDragPos({ nodeId: draggingNodeId, x, y });
-  };
-
-  const commitPinDrag = () => {
-    if (!draggingNodeId) return;
-    const pending = dragPos;
-    setDraggingNodeId(null);
-    setDragPos(null);
-    if (!pending || pending.nodeId !== draggingNodeId) return;
-    const prevNode = world.atlasNodes.find((n) => n.id === pending.nodeId);
-    if (!prevNode || (prevNode.x === pending.x && prevNode.y === pending.y)) {
-      return;
-    }
-    const nextWorld = bumpWorldVersion({
-      ...world,
-      atlasNodes: world.atlasNodes.map((n) =>
-        n.id === pending.nodeId ? { ...n, x: pending.x, y: pending.y } : n,
-      ),
-    });
-    void onUpdateWorld(nextWorld);
-  };
-
   const handleBackgroundUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
   ) => {
@@ -326,6 +298,7 @@ export const MapStudio: React.FC<MapStudioProps> = ({
       warp.targetSpawnY,
       targetPlan?.name || warp.label,
       targetPlan?.atlasNodeId || undefined,
+      { gateStatus: warp.gateStatus, blockReason: warp.blockReason },
     );
   };
 
@@ -650,10 +623,7 @@ export const MapStudio: React.FC<MapStudioProps> = ({
               <button
                 type="button"
                 data-testid="sandbox-editor-toggle"
-                onClick={() => {
-                  setSandboxMode((v) => !v);
-                  if (!sandboxMode) setEditPinsMode(false);
-                }}
+                onClick={() => setSandboxMode((v) => !v)}
                 aria-pressed={sandboxMode}
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs whitespace-nowrap ${
                   sandboxMode
@@ -663,22 +633,6 @@ export const MapStudio: React.FC<MapStudioProps> = ({
               >
                 <Paintbrush className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{sandboxMode ? "Close Sandbox" : "Sandbox Editor"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditPinsMode((v) => !v);
-                  if (!editPinsMode) setSandboxMode(false);
-                }}
-                aria-pressed={editPinsMode}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs whitespace-nowrap ${
-                  editPinsMode
-                    ? "border-[var(--brass)] text-[var(--brass)] bg-[var(--brass-soft)]"
-                    : "border-[var(--line)] text-[var(--ink-dim)] hover:text-[var(--ink)]"
-                }`}
-              >
-                <Move className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{editPinsMode ? "Done Dragging" : "Move Pins"}</span>
               </button>
               <button
                 type="button"
@@ -1075,12 +1029,10 @@ export const MapStudio: React.FC<MapStudioProps> = ({
             questTargetNodeIds={questTargetNodeIds}
             journey={state.journey}
             directorOverlay={directorOverlay}
-            editPinsMode={editPinsMode}
             sandboxMode={sandboxMode}
             reduceMotion={reduceMotion}
             theme={theme}
             bgImageUrl={bgImageUrl}
-            dragPos={dragPos}
             svgRef={svgRef}
             onSelectNode={(nodeId) => {
               setSelectedRouteId(null);
@@ -1089,15 +1041,7 @@ export const MapStudio: React.FC<MapStudioProps> = ({
             onSelectRoute={(routeId) => {
               setSelectedRouteId(routeId);
             }}
-            onStartPinDrag={(node) => {
-              if (editPinsMode) {
-                setDraggingNodeId(node.id);
-                setDragPos({ nodeId: node.id, x: node.x, y: node.y });
-              }
-            }}
             onSandboxCellClick={handleSandboxCellClick}
-            onPointerMove={handleSvgPointerMove}
-            onPointerUpOrLeave={commitPinDrag}
           />
 
           {/* Selected Node or Route Inspector Card */}
@@ -1193,10 +1137,11 @@ export const MapStudio: React.FC<MapStudioProps> = ({
           <div className="flex flex-col gap-3">
             <TileMapCanvas
               mapData={activeTileMap}
-              playerPos={state.playerPos}
+              playerPos={safePlayerPos}
               protagonistName={state.protagonist.name}
               protagonistArchetype={state.protagonist.archetype}
               protagonistEquipmentNames={protagonistEquipmentNames}
+              protagonistPaperDoll={state.protagonist.paperDoll}
               reduceMotion={reduceMotion}
               worldLore={world.lore}
               directorOverlay={directorOverlay}

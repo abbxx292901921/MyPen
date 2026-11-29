@@ -33,20 +33,80 @@ export type BiomeId =
 export type TileKind =
   | "grass"
   | "road"
+  | "path"
   | "water"
+  | "cliff"
   | "wall"
   | "roof"
   | "floor"
   | "door"
   | "tree"
+  | "tree_small"
   | "counter"
   | "table"
+  | "stool"
+  | "bed"
+  | "hearth"
+  | "rug"
+  | "shelf"
   | "lamp"
   | "bridge"
   | "dock"
+  | "fence"
+  | "farmland"
+  | "sand"
+  | "flower"
+  | "rock"
+  | "crop"
   | "shrine"
   | "bush"
+  | "rubble"
+  | "stair_up"
+  | "stair_down"
+  | "ladder_up"
+  | "ladder_down"
   | "exit";
+
+export type BuildingStyle = "timber" | "sandstone" | "light_stone" | "slate";
+
+export type BuildingPrefabKind =
+  | "tavern"
+  | "cottage"
+  | "smithy"
+  | "market"
+  | "guildhall"
+  | "keep"
+  | "ruin";
+
+export type InteriorTemplateKind =
+  | "tavern_taproom"
+  | "inn_quarters"
+  | "smithy"
+  | "herbalist_cottage"
+  | "general_store"
+  | "guardhouse"
+  | "cellar"
+  | "watchtower"
+  | "crypt";
+
+export type WorldBiomeTheme =
+  | "forested-town"
+  | "farmland-hamlet"
+  | "highland-cliff"
+  | "riverland"
+  | "capital-city"
+  | "desert-badlands";
+
+export type AmbientCritterKind = "cow" | "sheep" | "pig" | "slime" | "skeleton";
+
+export interface AmbientCritter {
+  id: string;
+  kind: AmbientCritterKind;
+  x: number;
+  y: number;
+  patrolRadius?: number;
+  hostile?: boolean;
+}
 
 export interface SkillEntry {
   name: string;
@@ -81,6 +141,15 @@ export interface NpcRecord {
   portraitAssetId?: string | null;
 }
 
+export interface CharacterPaperDoll {
+  baseBodyId: string;
+  pantsId: string;
+  armorId: string;
+  headId: string;
+  weaponId: string | null;
+  shieldId: string | null;
+}
+
 export interface Protagonist {
   name: string;
   pronouns: string;
@@ -91,6 +160,7 @@ export interface Protagonist {
   level: number;
   xp: number;
   portraitAssetId?: string | null;
+  paperDoll?: CharacterPaperDoll;
 }
 
 export type MapMode = "ai-designed" | "seeded" | "custom";
@@ -152,6 +222,7 @@ export interface WorldGeographyRoadSpec {
   toPoiId: string;
   name: string;
   danger?: "low" | "moderate" | "high";
+  isSecret?: boolean;
 }
 
 export interface WorldGeographyPoiSpec {
@@ -221,6 +292,8 @@ export interface RouteDefinition {
   landmarks: string[];
   mapPlanId: string;
   eventTable: RouteEventSpec[];
+  isSecret?: boolean;
+  gridPath?: Array<{ x: number; y: number }>;
 }
 
 export interface BuildingPlan {
@@ -232,16 +305,22 @@ export interface BuildingPlan {
   h: number;
   targetMapId: string;
   doorOffsetX?: number;
+  style?: BuildingStyle;
+  prefabKind?: BuildingPrefabKind;
+  windowColumns?: number[];
+  elevation?: number;
 }
 
 export interface PoiPlan {
   id: string;
   name: string;
-  kind: "examine" | "service" | "lore" | "quest" | "rest";
+  kind: "examine" | "service" | "lore" | "quest" | "rest" | "secret";
   x: number;
   y: number;
   description: string;
   loreId?: string;
+  revealNodeId?: string;
+  secretKey?: string;
 }
 
 export interface MapNpcPlacement {
@@ -261,6 +340,9 @@ export interface EdgeExit {
   targetSpawnX: number;
   targetSpawnY: number;
   label: string;
+  portalKind?: "exit" | "door" | "stair_up" | "stair_down" | "ladder_up" | "ladder_down";
+  gateStatus?: "open" | "gated" | "unbuilt_stub";
+  blockReason?: string;
 }
 
 export interface MapPlan {
@@ -270,6 +352,11 @@ export interface MapPlan {
   atlasNodeId: string | null;
   kind: "settlement" | "route" | "interior" | "pocket";
   biome: BiomeId;
+  biomeTheme?: WorldBiomeTheme;
+  buildingStyle?: BuildingStyle;
+  interiorTemplate?: InteriorTemplateKind;
+  subFloorParentId?: string | null;
+  floorLevel?: number;
   width: number;
   height: number;
   seed: number;
@@ -278,6 +365,7 @@ export interface MapPlan {
   buildings?: BuildingPlan[];
   pois?: PoiPlan[];
   npcs?: MapNpcPlacement[];
+  critters?: AmbientCritter[];
   exits?: EdgeExit[];
 }
 
@@ -288,6 +376,9 @@ export interface WarpPoint {
   targetSpawnX: number;
   targetSpawnY: number;
   label: string;
+  portalKind?: "exit" | "door" | "stair_up" | "stair_down" | "ladder_up" | "ladder_down";
+  gateStatus?: "open" | "gated" | "unbuilt_stub";
+  blockReason?: string;
 }
 
 export interface PoiInteraction {
@@ -298,6 +389,8 @@ export interface PoiInteraction {
   y: number;
   description: string;
   loreId?: string;
+  revealNodeId?: string;
+  secretKey?: string;
 }
 
 export interface NpcToken {
@@ -323,15 +416,21 @@ export interface TileMapData {
   name: string;
   kind: MapPlan["kind"];
   biome: BiomeId;
+  biomeTheme?: WorldBiomeTheme;
+  buildingStyle?: BuildingStyle;
   width: number;
   height: number;
   seed: number;
   generatorVersion: number;
   tiles: TileKind[][];
+  elevationGrid?: number[][];
+  buildingStyleGrid?: (BuildingStyle | null)[][];
+  windowMask?: boolean[][];
   spawn: { x: number; y: number };
   warps: WarpPoint[];
   pois: PoiInteraction[];
   npcs: NpcToken[];
+  critters?: AmbientCritter[];
   encounterZones: EncounterZone[];
 }
 
@@ -420,6 +519,62 @@ export interface DirectorProfile {
   voiceNote: string;
 }
 
+export interface IOGate {
+  side: "north" | "south" | "east" | "west" | "vertical";
+  x: number;
+  y: number;
+  targetChunkId: string;
+  targetSpawnX: number;
+  targetSpawnY: number;
+  status: "open" | "gated" | "unbuilt_stub";
+  blockReason?: string;
+}
+
+export interface POIChunk {
+  id: string;
+  atlasNodeId: string;
+  name: string;
+  biomeTheme: WorldBiomeTheme;
+  mapPlanId: string;
+  subFloorMapIds: string[];
+  gates: IOGate[];
+  atlasX: number;
+  atlasY: number;
+}
+
+export interface RouteChunk {
+  id: string;
+  routeId: string;
+  name: string;
+  biome: BiomeId;
+  biomeTheme: WorldBiomeTheme;
+  mapPlanId: string;
+  orderIndex: number;
+  fromChunkId: string;
+  toChunkId: string;
+  width: number;
+  height: number;
+  gates: IOGate[];
+}
+
+export interface WorldChunkGraph {
+  rootPoiId: string;
+  pois: Record<string, POIChunk>;
+  routes: Record<string, RouteChunk>;
+}
+
+export interface RegionBiomeGrid {
+  width: number;
+  height: number;
+  scaleTilesPerCell: number;
+  biomes: WorldBiomeTheme[][];
+  roadPolylines: Array<{
+    routeId: string;
+    points: Array<{ x: number; y: number }>;
+    chunkIds: string[];
+  }>;
+}
+
 export interface WorldDefinition {
   id: string;
   version: number;
@@ -443,6 +598,8 @@ export interface WorldDefinition {
   worldSeed?: string;
   geographySpec?: WorldGeographySpec;
   continentGrid?: ContinentGridData;
+  chunkGraph?: WorldChunkGraph;
+  regionBiomeGrid?: RegionBiomeGrid;
 }
 
 export interface CheckSpec {

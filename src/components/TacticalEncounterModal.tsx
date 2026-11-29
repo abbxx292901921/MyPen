@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { manhattanDist, type TacticalAction } from "../engine/tactical";
 import type { EncounterRecord, SaveProgress } from "../engine/types";
+import { KenneyPaperDollCanvas } from "./KenneyPaperDollCanvas";
 
 interface TacticalEncounterModalProps {
   encounter: EncounterRecord | null;
@@ -104,11 +105,20 @@ export const TacticalEncounterModal: React.FC<TacticalEncounterModalProps> = ({
           {/* Combatant Status Cards (Pokémon-inspired HP plates) */}
           <div className="grid sm:grid-cols-2 gap-3">
             <div className="rounded-lg border border-[var(--line-soft)] bg-[var(--bg-2)] p-3">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--ink)]">
-                  {state.protagonist.name}
-                </span>
-                <span className="text-[11px] font-mono-tab text-[var(--brass)]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-7 h-7 rounded border border-[var(--line)] bg-[#141922] grid place-items-center shrink-0">
+                    <KenneyPaperDollCanvas
+                      paperDoll={state.protagonist.paperDoll}
+                      size={24}
+                      label={`${state.protagonist.name} sprite`}
+                    />
+                  </div>
+                  <span className="text-xs font-semibold text-[var(--ink)] truncate">
+                    {state.protagonist.name}
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono-tab text-[var(--brass)] shrink-0">
                   {state.health.current}/{state.health.max} HP · {tac.playerStance}
                 </span>
               </div>

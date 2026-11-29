@@ -1,14 +1,19 @@
 import { ATTRS, DND_5E_SKILLS, SLOTS } from "./config";
+import { sanitizePaperDoll } from "./kenneyCatalog";
 import type {
+  AmbientCritter,
   AppSettings,
   AtlasNode,
   AttrKey,
   BiomeId,
+  BuildingPrefabKind,
+  BuildingStyle,
   CheckResult,
   CheckSpec,
   ContinentGridData,
   ContinentTerrain,
   EquipSlot,
+  InteriorTemplateKind,
   InventoryItem,
   LandmarkStampKind,
   LoreEntry,
@@ -23,6 +28,7 @@ import type {
   SaveProgress,
   SkillEntry,
   TranscriptMessage,
+  WorldBiomeTheme,
   WorldDefinition,
   WorldGeographySpec,
 } from "./types";
@@ -322,6 +328,7 @@ export function validateCharacterImport(raw: unknown): CharacterImportPreview {
     level: clampInt(sourceChar.level, 1, 20, 1),
     xp: clampInt(sourceChar.xp, 0, 1_000_000, 0),
     portraitAssetId: null,
+    paperDoll: sourceChar.paperDoll ? sanitizePaperDoll(sourceChar.paperDoll) : undefined,
   };
 
   if (Number(sourceChar.level) !== protagonist.level && sourceChar.level !== undefined) {
@@ -506,6 +513,7 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
     "lore",
     "quest",
     "rest",
+    "secret",
   ];
 
   const routesRaw = Array.isArray(w.routes) ? w.routes : [];
@@ -549,6 +557,16 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
             };
           })
         : [],
+      isSecret: typeof r.isSecret === "boolean" ? r.isSecret : undefined,
+      gridPath: Array.isArray(r.gridPath)
+        ? r.gridPath
+            .slice(0, 120)
+            .filter((pt): pt is Record<string, unknown> => Boolean(pt && typeof pt === "object"))
+            .map((pt) => ({
+              x: clampInt(pt.x, 0, 24, 0),
+              y: clampInt(pt.y, 0, 15, 0),
+            }))
+        : undefined,
     });
   }
 
@@ -566,8 +584,9 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
     )
       ? (p.kind as MapPlan["kind"])
       : "settlement";
-    const width = clampInt(p.width, 8, 40, 18);
-    const height = clampInt(p.height, 8, 40, 14);
+    const maxMapDim = kind === "route" ? 200 : 48;
+    const width = clampInt(p.width, 8, maxMapDim, 18);
+    const height = clampInt(p.height, 8, maxMapDim, 14);
     const spawnObj = (p.spawn && typeof p.spawn === "object" ? p.spawn : {}) as Record<
       string,
       unknown
@@ -577,6 +596,44 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
       : kind === "interior"
         ? "interior-tavern"
         : "harbor";
+    const VALID_THEMES: readonly WorldBiomeTheme[] = [
+      "forested-town",
+      "farmland-hamlet",
+      "highland-cliff",
+      "riverland",
+      "capital-city",
+      "desert-badlands",
+    ];
+    const VALID_STYLES: readonly BuildingStyle[] = ["timber", "sandstone", "light_stone", "slate"];
+    const VALID_PREFABS: readonly BuildingPrefabKind[] = [
+      "tavern",
+      "cottage",
+      "smithy",
+      "market",
+      "guildhall",
+      "keep",
+      "ruin",
+    ];
+    const VALID_INT_TEMPLATES: readonly InteriorTemplateKind[] = [
+      "tavern_taproom",
+      "inn_quarters",
+      "smithy",
+      "herbalist_cottage",
+      "general_store",
+      "guardhouse",
+      "cellar",
+      "watchtower",
+      "crypt",
+    ];
+    const VALID_PORTALS = new Set([
+      "exit",
+      "door",
+      "stair_up",
+      "stair_down",
+      "ladder_up",
+      "ladder_down",
+    ]);
+
     mapPlans[cleanId] = {
       id: cleanId,
       name: cleanText(p.name, 80, cleanId),
@@ -586,6 +643,19 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
         : null,
       kind,
       biome: planBiome,
+      biomeTheme: VALID_THEMES.includes(p.biomeTheme as WorldBiomeTheme)
+        ? (p.biomeTheme as WorldBiomeTheme)
+        : undefined,
+      buildingStyle: VALID_STYLES.includes(p.buildingStyle as BuildingStyle)
+        ? (p.buildingStyle as BuildingStyle)
+        : undefined,
+      interiorTemplate: VALID_INT_TEMPLATES.includes(p.interiorTemplate as InteriorTemplateKind)
+        ? (p.interiorTemplate as InteriorTemplateKind)
+        : undefined,
+      subFloorParentId: p.subFloorParentId ? slugify(p.subFloorParentId) : undefined,
+      floorLevel: Number.isFinite(Number(p.floorLevel))
+        ? clampInt(p.floorLevel, -5, 10, 1)
+        : undefined,
       width,
       height,
       seed: clampInt(p.seed, 1, 999_999_999, 42),
@@ -606,6 +676,20 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
               h: clampInt(br.h, 3, 10, 4),
               targetMapId: slugify(br.targetMapId || cleanId),
               doorOffsetX: clampInt(br.doorOffsetX, 1, 10, 2),
+              style: VALID_STYLES.includes(br.style as BuildingStyle)
+                ? (br.style as BuildingStyle)
+                : undefined,
+              prefabKind: VALID_PREFABS.includes(br.prefabKind as BuildingPrefabKind)
+                ? (br.prefabKind as BuildingPrefabKind)
+                : undefined,
+              windowColumns: Array.isArray(br.windowColumns)
+                ? br.windowColumns
+                    .slice(0, 8)
+                    .map((c) => clampInt(c, 1, 10, 1))
+                : undefined,
+              elevation: Number.isFinite(Number(br.elevation))
+                ? clampInt(br.elevation, 0, 2, 0)
+                : undefined,
             };
           })
         : undefined,
@@ -623,6 +707,8 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
               y: clampInt(pr.y, 1, height - 2, 4),
               description: cleanText(pr.description, 320),
               loreId: pr.loreId ? slugify(pr.loreId) : undefined,
+              revealNodeId: pr.revealNodeId ? nodeIdMap.get(cleanText(pr.revealNodeId, 60)) || slugify(pr.revealNodeId) : undefined,
+              secretKey: pr.secretKey ? cleanText(pr.secretKey, 100) : undefined,
             };
           })
         : [],
@@ -641,6 +727,24 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
             };
           })
         : [],
+      critters: Array.isArray(p.critters)
+        ? p.critters.slice(0, 16).map((c, ci) => {
+            const cr = (c && typeof c === "object" ? c : {}) as Record<string, unknown>;
+            const cKind = (["cow", "sheep", "pig", "slime", "skeleton"] as const).includes(
+              cr.kind as AmbientCritter["kind"],
+            )
+              ? (cr.kind as AmbientCritter["kind"])
+              : "sheep";
+            return {
+              id: slugify(cr.id || `critter-${ci}`),
+              kind: cKind,
+              x: clampInt(cr.x, 1, width - 2, 4),
+              y: clampInt(cr.y, 1, height - 2, 4),
+              patrolRadius: clampInt(cr.patrolRadius, 0, 6, 2),
+              hostile: Boolean(cr.hostile),
+            };
+          })
+        : undefined,
       exits: Array.isArray(p.exits)
         ? p.exits.slice(0, 12).map((ex, ei) => {
             const er = (ex && typeof ex === "object" ? ex : {}) as Record<string, unknown>;
@@ -655,9 +759,18 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
               x: clampInt(er.x, 0, width - 1, Math.floor(width / 2)),
               y: clampInt(er.y, 0, height - 1, height - 1),
               targetMapId: slugify(er.targetMapId || cleanId),
-              targetSpawnX: clampInt(er.targetSpawnX, 0, 39, 5),
-              targetSpawnY: clampInt(er.targetSpawnY, 0, 39, 5),
+              targetSpawnX: clampInt(er.targetSpawnX, 0, 200, 5),
+              targetSpawnY: clampInt(er.targetSpawnY, 0, 200, 5),
               label: cleanText(er.label, 80, `Exit ${ei + 1}`),
+              portalKind:
+                typeof er.portalKind === "string" && VALID_PORTALS.has(er.portalKind)
+                  ? (er.portalKind as NonNullable<MapPlan["exits"]>[number]["portalKind"])
+                  : undefined,
+              gateStatus:
+                er.gateStatus === "gated" || er.gateStatus === "unbuilt_stub"
+                  ? er.gateStatus
+                  : "open",
+              blockReason: er.blockReason ? cleanText(er.blockReason, 160) : undefined,
             };
           })
         : [],
@@ -885,6 +998,7 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
               toPoiId: nodeIdMap.get(cleanText(r.toPoiId, 60)) || slugify(r.toPoiId),
               name: cleanText(r.name, 80, `Road ${idx + 1}`),
               danger: r.danger === "high" || r.danger === "moderate" ? r.danger : "low",
+              isSecret: typeof r.isSecret === "boolean" ? r.isSecret : undefined,
             }))
         : [],
       pois: Array.isArray(gs.pois)

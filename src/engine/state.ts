@@ -1,5 +1,6 @@
 import { ATTR_LABELS, ATTRS, SLOT_LABELS, SLOTS } from "./config";
 import { createHollowHourWorld } from "./demoWorld";
+import { DEFAULT_PAPER_DOLL, sanitizePaperDoll } from "./kenneyCatalog";
 import {
   clampInt,
   cleanText,
@@ -90,6 +91,7 @@ export function createInitialProgress(
       level: 1,
       xp: 0,
       portraitAssetId: null,
+      paperDoll: { ...DEFAULT_PAPER_DOLL },
     },
     location: startPlan?.name || world.place,
     currentNodeId: world.startingLocationId,
@@ -189,6 +191,7 @@ export function hydrateProgress(
         typeof p.portraitAssetId === "string" && p.portraitAssetId
           ? cleanText(p.portraitAssetId, 80)
           : null,
+      paperDoll: sanitizePaperDoll(p.paperDoll, base.protagonist.paperDoll),
     };
   }
 
@@ -199,8 +202,8 @@ export function hydrateProgress(
   if (r.playerPos && typeof r.playerPos === "object") {
     const pp = r.playerPos as Record<string, unknown>;
     s.playerPos = {
-      x: clampInt(pp.x, 0, 48, base.playerPos.x),
-      y: clampInt(pp.y, 0, 48, base.playerPos.y),
+      x: clampInt(pp.x, 0, 2500, base.playerPos.x),
+      y: clampInt(pp.y, 0, 2500, base.playerPos.y),
     };
   }
 
@@ -245,8 +248,8 @@ export function hydrateProgress(
         .slice(0, 200)
         .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object"))
         .map((p) => ({
-          x: clampInt(p.x, 0, 48, 0),
-          y: clampInt(p.y, 0, 48, 0),
+          x: clampInt(p.x, 0, 2500, 0),
+          y: clampInt(p.y, 0, 2500, 0),
           tile: cleanText(p.tile, 24, "road") as TilePatch["tile"],
           note: p.note ? cleanText(p.note, 200) : undefined,
         }));
@@ -682,6 +685,12 @@ function applyProtagonist(
     }
     if (Number.isFinite(Number(protagonist.level))) {
       state.protagonist.level = clampInt(protagonist.level, 1, 20, 1);
+    }
+    if (protagonist.paperDoll && typeof protagonist.paperDoll === "object") {
+      state.protagonist.paperDoll = sanitizePaperDoll(
+        protagonist.paperDoll,
+        state.protagonist.paperDoll || DEFAULT_PAPER_DOLL,
+      );
     }
   }
   if (Number.isFinite(Number(xp))) {
