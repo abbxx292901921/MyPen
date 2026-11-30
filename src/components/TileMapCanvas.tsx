@@ -16,6 +16,7 @@ import {
   pickThreeBySixRect,
 } from "../engine/cuteFantasyCatalog";
 import { drawGreyboxTile, isGreyboxTile } from "../engine/greyboxCatalog";
+import { drawProceduralRoofTile } from "../engine/roofCatalog";
 import { getTintedSpriteCanvas, useKenneyAssets } from "../services/kenneyAssets";
 import type {
   CharacterPaperDoll,
@@ -357,6 +358,29 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
             continue;
           }
 
+          if (tile === "roof") {
+            const currentStyle =
+              mapData.buildingStyleGrid?.[y]?.[x] || mapData.buildingStyle || "timber";
+            const sameRoof = (tx: number, ty: number) =>
+              mapData.tiles[ty]?.[tx] === "roof" &&
+              (mapData.buildingStyleGrid?.[ty]?.[tx] || currentStyle) === currentStyle;
+            drawProceduralRoofTile(
+              ctx,
+              currentStyle,
+              {
+                top: !sameRoof(x, y - 1),
+                bottom: !sameRoof(x, y + 1),
+                left: !sameRoof(x - 1, y),
+                right: !sameRoof(x + 1, y),
+              },
+              px,
+              py,
+              TILE_PX,
+              cellHash,
+            );
+            continue;
+          }
+
           if (useCuteOutdoors && grassSrc) {
             // Base Cute Fantasy grass (replaced by water middle on deep water)
             const drawGrassBase = () => {
@@ -573,7 +597,6 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
                 );
               }
             } else if (
-              tile === "roof" ||
               tile === "wall" ||
               tile === "door" ||
               tile === "stair_up" ||
@@ -604,7 +627,7 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
                   rpgOpts,
                 );
                 const rpgDrawSrc =
-                  (tile === "roof" || tile === "wall" || tile === "door") && rpgContrastSrc
+                  (tile === "wall" || tile === "door") && rpgContrastSrc
                     ? rpgContrastSrc
                     : rpgSheet;
                 if (tile === "wall") {

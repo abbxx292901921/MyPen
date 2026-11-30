@@ -22,6 +22,8 @@ import type {
   WorldBiomeTheme,
 } from "./types";
 
+const PATH_WIDTH = 3;
+
 // Deterministic FNV-1a 32-bit hash for string seeds
 export function hashString(input: string): number {
   let h = 0x811c9dc5;
@@ -238,6 +240,7 @@ export function generateTileMapFromPlan(
     windowMask.push(wRow);
   }
 
+  const generatedRoutePois: PoiInteraction[] = [];
   if (plan.kind === "interior") {
     const template =
       plan.interiorTemplate ||
@@ -249,7 +252,7 @@ export function generateTileMapFromPlan(
     }
   } else if (plan.kind === "route") {
     if (plan.chunk) {
-      buildChunkRouteLayout(tiles, elevationGrid, width, height, plan, biomeTheme, rng);
+      buildChunkRouteLayout(tiles, elevationGrid, width, height, plan, biomeTheme, rng, generatedRoutePois);
     } else {
       buildLegacyRouteLayout(tiles, elevationGrid, width, height, plan, biomeTheme, rng);
     }
@@ -297,7 +300,7 @@ export function generateTileMapFromPlan(
 
     // Guarantee road approach in front of the door + Cute Fantasy door framing
     if (doorY + 1 < height) {
-      tiles[doorY + 1][doorX] = "road";
+      stampDoorApron(tiles, elevationGrid, doorX, doorY);
       // Frame outside the building footprint only on open grass (preserves carve-guard-test)
       if (width >= 20 && height >= 16) {
         if (doorX - 1 >= 1 && tiles[doorY + 1][doorX - 1] === "grass") {
@@ -351,8 +354,10 @@ export function generateTileMapFromPlan(
       blockReason: ex.blockReason,
     });
 
-    if (isLargeRoute) {
-      connectPointToRouteSpine(tiles, elevationGrid, exX, exY, 2);
+    if (plan.kind === "settlement") {
+      connectWidePath(tiles, elevationGrid, plan, plan.spawn, { x: exX, y: exY });
+    } else if (isLargeRoute) {
+      connectPointToRouteSpine(tiles, elevationGrid, exX, exY, PATH_WIDTH);
     } else {
       carvePath(
         tiles,
@@ -370,12 +375,15 @@ export function generateTileMapFromPlan(
   for (const warp of warps) {
     const approachY = Math.min(height - 1, warp.y + 1);
     if (plan.kind === "settlement") {
-      carvePath(tiles, elevationGrid, plan.spawn.x, plan.spawn.y, warp.x, approachY);
+      connectWidePath(tiles, elevationGrid, plan, plan.spawn, {
+        x: warp.x,
+        y: approachY,
+      });
     }
   }
 
   // Place POIs on walkable tiles (or adjacent)
-  const pois: PoiInteraction[] = (plan.pois || []).map((p) => {
+  const pois: PoiInteraction[] = [...(plan.pois || []), ...generatedRoutePois].map((p) => {
     const px = clamp(p.x, 1, width - 2);
     const py = clamp(p.y, 1, height - 2);
     if (!isTileWalkable(tiles[py][px])) {
@@ -389,8 +397,10 @@ export function generateTileMapFromPlan(
     if (p.kind === "rest" && plan.kind !== "interior") {
       tiles[py][px] = "shrine";
     }
-    if (isLargeRoute) {
-      connectPointToRouteSpine(tiles, elevationGrid, px, py, 2);
+    if (plan.kind === "settlement") {
+      connectWidePath(tiles, elevationGrid, plan, plan.spawn, { x: px, y: py });
+    } else if (isLargeRoute) {
+      connectPointToRouteSpine(tiles, elevationGrid, px, py, PATH_WIDTH);
     } else {
       carvePath(
         tiles,
@@ -418,7 +428,7 @@ export function generateTileMapFromPlan(
           : "road";
     }
     if (plan.kind === "route" && (plan.chunk || width * height > 4096)) {
-      connectPointToRouteSpine(tiles, elevationGrid, nx, ny, 2);
+      connectPointToRouteSpine(tiles, elevationGrid, nx, ny, PATH_WIDTH);
     }
     return { ...n, x: nx, y: ny };
   });
@@ -461,12 +471,21 @@ export function generateTileMapFromPlan(
     }
     if (rampX !== -1) {
       for (let y = 2; y <= roadY; y += 1) {
-        const cur = tiles[y][rampX];
-        if (cur !== "exit" && cur !== "door" && cur !== "shrine") {
-          tiles[y][rampX] = "road";
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const x = rampX + dx;
+          if (x < 1 || x >= width - 1) continue;
+          const cur = tiles[y][x];
+          if (cur !== "exit" && cur !== "door" && cur !== "shrine") {
+            tiles[y][x] = cur === "water" ? "bridge" : "road";
+            elevationGrid[y][x] = 0;
+          }
         }
       }
     }
+  }
+
+  if (plan.kind === "settlement") {
+    nestleRouteTrees(tiles, plan);
   }
 
   // Paint cliff edge rims on elevated tiles overlooking lower elevation
@@ -626,15 +645,20 @@ function buildSettlementLayout(
   );
   const dockCenter = southExit ? clamp(southExit.x, 2, w - 3) : 4;
   const isLargeTown = w >= 24 && h >= 18;
+  const streamCenter = clamp(Math.floor(w / 2) + ((plan.seed % 3) - 1), 3, w - 4);
 
   for (let y = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1) {
-      if (plan.biome === "harbor" && y >= h - 3) {
-        const onMainDock = x >= 3 && x <= 5;
+      const riverlandStream =
+        plan.biome === "harbor" && theme === "riverland" && Math.abs(x - streamCenter) <= 1;
+      const riverlandBank =
+        plan.biome === "harbor" && theme === "riverland" && Math.abs(x - streamCenter) === 2;
+      const harborRiver = plan.biome === "harbor" && theme !== "riverland" && y >= h - 3;
+      if (riverlandStream || harborRiver) {
         const onSouthExitPier =
-          Boolean(southExit) && Math.abs(x - dockCenter) <= 1;
-        tiles[y][x] = onMainDock || onSouthExitPier ? "dock" : "water";
-      } else if (plan.biome === "harbor" && y === h - 4 && theme === "riverland") {
+          Boolean(southExit) && Math.abs(x - dockCenter) <= 1 && y >= h - 4;
+        tiles[y][x] = onSouthExitPier ? "dock" : "water";
+      } else if (riverlandBank) {
         tiles[y][x] = "sand";
       } else if (y === 0 || x === 0 || x === w - 1 || y === h - 1) {
         tiles[y][x] = "tree";
@@ -664,14 +688,16 @@ function buildSettlementLayout(
     }
   }
 
-  // Main town avenue / plaza
+  // Main town avenue / plaza: three wide with a deliberate civic clearing.
   const roadY = Math.min(h - 4, Math.max(4, plan.spawn.y));
-  for (let x = 1; x < w - 1; x += 1) {
-    tiles[roadY][x] = "road";
-    if (isLargeTown && roadY + 1 < h - 4 && Math.abs(x - Math.floor(w / 2)) <= 3) {
-      tiles[roadY + 1][x] = "road";
-    }
-  }
+  stampRoadSegment(
+    tiles,
+    elevationGrid,
+    { x: 1, y: roadY },
+    { x: w - 2, y: roadY },
+    PATH_WIDTH,
+  );
+  stampTownClearing(tiles, elevationGrid, Math.floor(w / 2), roadY + 1, 2);
 
   if (w > 12 && roadY > 3) {
     tiles[roadY - 1][Math.floor(w / 2)] = "lamp";
@@ -767,6 +793,55 @@ function drawSplineRoad(
   }
 }
 
+function connectWidePath(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  plan: MapPlan,
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+): void {
+  const points = findTravelerRoute(tiles, elevationGrid, start, end, plan) || [start, end];
+  stampRoadPolyline(tiles, elevationGrid, points, PATH_WIDTH);
+  roundRoadCorners(tiles, elevationGrid, points);
+}
+
+function stampDoorApron(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  doorX: number,
+  doorY: number,
+): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  for (let y = doorY + 1; y <= Math.min(h - 2, doorY + 2); y += 1) {
+    for (let x = Math.max(1, doorX - 1); x <= Math.min(w - 2, doorX + 1); x += 1) {
+      const cur = tiles[y][x];
+      if (cur === "wall" || cur === "roof" || cur === "door") continue;
+      tiles[y][x] = cur === "water" ? "bridge" : "road";
+      elevationGrid[y][x] = 0;
+    }
+  }
+}
+
+function stampTownClearing(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  cx: number,
+  cy: number,
+  radius: number,
+): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  for (let y = Math.max(1, cy - radius); y <= Math.min(h - 2, cy + radius); y += 1) {
+    for (let x = Math.max(1, cx - radius); x <= Math.min(w - 2, cx + radius); x += 1) {
+      const cur = tiles[y][x];
+      if (cur === "wall" || cur === "roof" || cur === "door" || cur === "water") continue;
+      if (cur !== "road" && cur !== "bridge") tiles[y][x] = "road";
+      elevationGrid[y][x] = 0;
+    }
+  }
+}
+
 function routeGatePoint(
   plan: MapPlan,
   index: number,
@@ -813,7 +888,20 @@ function stampRoadSegment(
         const px = clamp(x + (vertical ? brush : 0), 0, w - 1);
         const py = clamp(y + (horizontal ? brush : 0), 0, h - 1);
         const cur = tiles[py][px];
-        if (cur === "door" || cur === "exit" || cur === "shrine") continue;
+        if (
+          cur === "door" ||
+          cur === "exit" ||
+          cur === "shrine" ||
+          cur === "wall" ||
+          cur === "roof" ||
+          cur === "counter" ||
+          cur === "table" ||
+          cur === "shelf" ||
+          cur === "hearth" ||
+          cur === "bed" ||
+          cur === "stool"
+        )
+          continue;
         tiles[py][px] = cur === "water" ? "bridge" : "road";
         elevationGrid[py][px] = 0;
       }
@@ -1042,28 +1130,22 @@ function normalizeChunkRoutePaths(
       if (maxX - minX < 1) {
         for (const point of component) {
           if (point.x <= 1 || point.x >= w - 2) continue;
-          const side = safeToWiden.has(tiles[point.y][point.x - 1])
-            ? point.x - 1
-            : safeToWiden.has(tiles[point.y][point.x + 1])
-              ? point.x + 1
-              : -1;
-          if (side !== -1) {
-            tiles[point.y][side] = "road";
-            elevationGrid[point.y][side] = 0;
+          for (const side of [point.x - 1, point.x + 1]) {
+            if (safeToWiden.has(tiles[point.y][side])) {
+              tiles[point.y][side] = "road";
+              elevationGrid[point.y][side] = 0;
+            }
           }
         }
       }
       if (maxY - minY < 1) {
         for (const point of component) {
           if (point.y <= 1 || point.y >= h - 2) continue;
-          const side = safeToWiden.has(tiles[point.y - 1][point.x])
-            ? point.y - 1
-            : safeToWiden.has(tiles[point.y + 1][point.x])
-              ? point.y + 1
-              : -1;
-          if (side !== -1) {
-            tiles[side][point.x] = "road";
-            elevationGrid[side][point.x] = 0;
+          for (const side of [point.y - 1, point.y + 1]) {
+            if (safeToWiden.has(tiles[side][point.x])) {
+              tiles[side][point.x] = "road";
+              elevationGrid[side][point.x] = 0;
+            }
           }
         }
       }
@@ -1173,8 +1255,20 @@ function findTravelerRoute(
       if (tile === "road" || tile === "path" || tile === "bridge") step = 0.72;
       else if (tile === "flower" || tile === "bush") step = 1.12;
       else if (tile === "tree_small") step = 1.75;
-      else if (tile === "tree") step = 3.4;
+      else if (tile === "tree") step = 5.2;
       else if (tile === "rock" || tile === "rubble") step = 7;
+      else if (
+        tile === "wall" ||
+        tile === "roof" ||
+        tile === "counter" ||
+        tile === "table" ||
+        tile === "shelf" ||
+        tile === "hearth" ||
+        tile === "bed" ||
+        tile === "stool" ||
+        tile === "cave_wall"
+      )
+        step = 500;
       else if (tile === "cliff") step = 42;
       else if (tile === "water") step = water === "river" || water === "brook" ? 5.5 : 78;
       const fromElevation = elevationGrid[y]?.[x] ?? 0;
@@ -1243,7 +1337,20 @@ function roundRoadCorners(
         const y = corner.y + dy;
         if (x < 0 || y < 0 || x >= w || y >= h) continue;
         const cur = tiles[y][x];
-        if (cur === "door" || cur === "exit" || cur === "shrine") continue;
+        if (
+          cur === "door" ||
+          cur === "exit" ||
+          cur === "shrine" ||
+          cur === "wall" ||
+          cur === "roof" ||
+          cur === "counter" ||
+          cur === "table" ||
+          cur === "shelf" ||
+          cur === "hearth" ||
+          cur === "bed" ||
+          cur === "stool"
+        )
+          continue;
         tiles[y][x] = cur === "water" ? "bridge" : "road";
         elevationGrid[y][x] = 0;
       }
@@ -1269,6 +1376,122 @@ function nestleRouteTrees(tiles: TileKind[][], plan: MapPlan): void {
   }
 }
 
+function paintRouteObstacles(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  plan: MapPlan,
+  rng: () => number,
+): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  const groveCount = 2 + (plan.seed % 2);
+  for (let i = 0; i < groveCount; i += 1) {
+    const cx = clamp(Math.floor(w * (0.16 + rng() * 0.68)), 5, w - 6);
+    const cy = clamp(Math.floor(h * (0.16 + rng() * 0.68)), 5, h - 6);
+    const rx = 3 + Math.floor(rng() * 3);
+    const ry = 2 + Math.floor(rng() * 3);
+    for (let y = Math.max(2, cy - ry); y <= Math.min(h - 3, cy + ry); y += 1) {
+      for (let x = Math.max(2, cx - rx); x <= Math.min(w - 3, cx + rx); x += 1) {
+        const d = ((x - cx) ** 2) / (rx * rx) + ((y - cy) ** 2) / (ry * ry);
+        if (d <= 1) tiles[y][x] = rng() < 0.72 ? "tree" : "tree_small";
+      }
+    }
+  }
+
+  if ((plan.chunk?.waterFeature || "none") === "none" && rng() < 0.62) {
+    const cx = clamp(Math.floor(w * (0.2 + rng() * 0.6)), 6, w - 7);
+    const cy = clamp(Math.floor(h * (0.2 + rng() * 0.6)), 5, h - 6);
+    const rx = 3 + Math.floor(rng() * 3);
+    const ry = 2 + Math.floor(rng() * 3);
+    for (let y = Math.max(2, cy - ry); y <= Math.min(h - 3, cy + ry); y += 1) {
+      for (let x = Math.max(2, cx - rx); x <= Math.min(w - 3, cx + rx); x += 1) {
+        const d = ((x - cx) ** 2) / (rx * rx) + ((y - cy) ** 2) / (ry * ry);
+        if (d <= 1) {
+          tiles[y][x] = "water";
+          elevationGrid[y][x] = 0;
+        }
+      }
+    }
+  }
+
+  if ((plan.chunk?.mountainInfluence || 0) >= 0.45) {
+    const horizontal = rng() < 0.5;
+    const length = 8 + Math.floor(rng() * 9);
+    const sx = clamp(Math.floor(w * (0.2 + rng() * 0.5)), 3, w - length - 4);
+    const sy = clamp(Math.floor(h * (0.2 + rng() * 0.5)), 3, h - length - 4);
+    for (let i = 0; i < length; i += 1) {
+      const x = horizontal ? sx + i : sx + Math.floor(i / 3);
+      const y = horizontal ? sy + Math.floor(i / 3) : sy + i;
+      if (x <= 1 || y <= 1 || x >= w - 2 || y >= h - 2) continue;
+      tiles[y][x] = i % 4 === 0 ? "rock" : "cliff";
+      elevationGrid[y][x] = 2;
+    }
+  }
+}
+
+function addRouteClearingsAndBranches(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  plan: MapPlan,
+  mainPoints: Array<{ x: number; y: number }>,
+  horizontal: boolean,
+  generatedPois: PoiInteraction[],
+): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  if (mainPoints.length < 2) return;
+
+  const plaza = mainPoints[Math.floor(mainPoints.length / 2)];
+  stampTownClearing(tiles, elevationGrid, plaza.x, plaza.y, 2);
+
+  if (plan.chunk?.template === "dead_end" || w * h < 3200) return;
+  const branchCount = plan.chunk?.template === "junction" ? 2 : (plan.seed % 3 === 0 ? 2 : 1);
+  for (let i = 0; i < branchCount; i += 1) {
+    const anchor = mainPoints[Math.min(mainPoints.length - 2, Math.max(1, Math.floor(((i + 1) * mainPoints.length) / (branchCount + 1))))];
+    const side = (plan.seed + i) % 2 === 0 ? 1 : -1;
+    const length = 8 + ((plan.seed + i * 7) % 8);
+    const drift = ((plan.seed + i * 11) % 7) - 3;
+    const destination = horizontal
+      ? {
+          x: clamp(anchor.x + drift, 4, w - 5),
+          y: clamp(anchor.y + side * length, 4, h - 5),
+        }
+      : {
+          x: clamp(anchor.x + side * length, 4, w - 5),
+          y: clamp(anchor.y + drift, 4, h - 5),
+        };
+    const elbow = horizontal
+      ? { x: anchor.x, y: destination.y }
+      : { x: destination.x, y: anchor.y };
+    stampRoadPolyline(tiles, elevationGrid, [anchor, elbow, destination], PATH_WIDTH);
+    roundRoadCorners(tiles, elevationGrid, [anchor, elbow, destination]);
+
+    // A destination clearing is a real inspectable POI, not just decorative road.
+    for (let y = Math.max(1, destination.y - 2); y <= Math.min(h - 2, destination.y + 2); y += 1) {
+      for (let x = Math.max(1, destination.x - 2); x <= Math.min(w - 2, destination.x + 2); x += 1) {
+        const cur = tiles[y][x];
+        if (cur === "tree" || cur === "tree_small" || cur === "rock" || cur === "bush") {
+          tiles[y][x] = "grass";
+          elevationGrid[y][x] = 0;
+        }
+      }
+    }
+    tiles[destination.y][destination.x] = "shrine";
+    elevationGrid[destination.y][destination.x] = 0;
+    generatedPois.push({
+      id: `${plan.id}-trail-clearing-${i}`,
+      name: i % 2 === 0 ? "Travelers' Clearing" : "Waystone Rest",
+      kind: "rest",
+      x: destination.x,
+      y: destination.y,
+      description:
+        i % 2 === 0
+          ? "A sheltered clearing where the side trail ends in a fire-blackened rest ring."
+          : "A waystone marks the end of the side trail and the easier walk back to the main road.",
+    });
+  }
+}
+
 function buildChunkRouteLayout(
   tiles: TileKind[][],
   elevationGrid: number[][],
@@ -1277,6 +1500,7 @@ function buildChunkRouteLayout(
   plan: MapPlan,
   theme: WorldBiomeTheme,
   rng: () => number,
+  generatedPois: PoiInteraction[] = [],
 ): void {
   const biome = CHUNK_BIOME_REGISTRY[theme];
   for (let y = 0; y < h; y += 1) {
@@ -1308,13 +1532,14 @@ function buildChunkRouteLayout(
         y: horizontal ? start.y : clamp(Math.floor(h * 0.76), 5, h - 5),
       };
   const template = plan.chunk?.template || "elbow";
+  paintRouteObstacles(tiles, elevationGrid, plan, rng);
   // Water is planned before the trail so travelers can choose a ford or walk
   // around a lake. Roads no longer bend for purely geometric reasons.
   paintChunkWater(tiles, elevationGrid, plan, horizontal, rng);
   const mainPoints =
     findTravelerRoute(tiles, elevationGrid, start, end, plan) ||
     orthogonalRoutePoints(start, end, template, w, h, rng);
-  stampRoadPolyline(tiles, elevationGrid, mainPoints, template === "junction" ? 3 : 2);
+  stampRoadPolyline(tiles, elevationGrid, mainPoints, PATH_WIDTH);
 
   for (let i = 2; i < (plan.exits || []).length; i += 1) {
     const branch = routeGatePoint(plan, i, w, h);
@@ -1324,10 +1549,11 @@ function buildChunkRouteLayout(
       (horizontal
         ? [anchor, { x: branch.x, y: anchor.y }, branch]
         : [anchor, { x: anchor.x, y: branch.y }, branch]);
-    stampRoadPolyline(tiles, elevationGrid, branchPoints, 2);
+    stampRoadPolyline(tiles, elevationGrid, branchPoints, PATH_WIDTH);
     roundRoadCorners(tiles, elevationGrid, branchPoints);
   }
   roundRoadCorners(tiles, elevationGrid, mainPoints);
+  addRouteClearingsAndBranches(tiles, elevationGrid, plan, mainPoints, horizontal, generatedPois);
 
   if (template === "dead_end") {
     const purpose = plan.chunk?.purpose;

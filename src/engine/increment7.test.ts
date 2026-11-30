@@ -202,6 +202,77 @@ test("Generated route and interior chunks enforce path discipline, bridges, roof
   }
 });
 
+test("Town avenues are three wide and waterways are deliberate streams or edge rivers", () => {
+  const world = createHollowHourWorld();
+  const settlements = Object.values(world.mapPlans).filter((plan) => plan.kind === "settlement");
+  assert.ok(settlements.length >= 3, "Demo should include multiple settlements/districts");
+
+  for (const plan of settlements) {
+    const map = generateTileMapFromPlan(plan, []);
+    const roadY = Math.min(map.height - 4, Math.max(4, plan.spawn.y));
+    for (let dy = 0; dy < 3; dy += 1) {
+      const tile = map.tiles[roadY + dy]?.[2];
+      assert.ok(
+        tile === "road" || tile === "bridge",
+        `${plan.id} main avenue must be three tiles thick at row ${roadY + dy}`,
+      );
+    }
+
+    if (plan.biome !== "harbor") {
+      const randomWater = map.tiles.flat().filter((tile) => tile === "water").length;
+      assert.equal(randomWater, 0, `${plan.id} should not contain incidental town water`);
+      continue;
+    }
+
+    const streamCenter = Math.max(
+      3,
+      Math.min(map.width - 4, Math.floor(map.width / 2) + ((plan.seed % 3) - 1)),
+    );
+    for (let y = 0; y < map.height; y += 1) {
+      for (let x = 0; x < map.width; x += 1) {
+        const tile = map.tiles[y][x];
+        if (tile !== "water" && tile !== "dock") continue;
+        if (plan.biomeTheme === "riverland") {
+          assert.ok(
+            Math.abs(x - streamCenter) <= 1,
+            `${plan.id} riverland water must stay in its central 3-wide stream`,
+          );
+        } else {
+          assert.ok(y >= map.height - 3, `${plan.id} harbor water must stay at the map edge`);
+        }
+      }
+    }
+  }
+});
+
+test("Large routes contain inspectable crossroad/dead-end clearings connected by wide paths", () => {
+  const world = createHollowHourWorld();
+  const maps = Object.values(world.mapPlans)
+    .filter((plan) => plan.kind === "route" && plan.chunk && plan.width * plan.height >= 3200)
+    .map((plan) => generateTileMapFromPlan(plan, []));
+  const clearingMaps = maps.filter((map) =>
+    map.pois.some((poi) => poi.id.includes("trail-clearing")),
+  );
+  assert.ok(clearingMaps.length > 0, "At least one route should include an internal destination clearing");
+  for (const map of clearingMaps) {
+    for (const poi of map.pois.filter((entry) => entry.id.includes("trail-clearing"))) {
+      let wideRoadNeighbors = 0;
+      for (let y = poi.y - 1; y <= poi.y + 1; y += 1) {
+        for (let x = poi.x - 1; x <= poi.x + 1; x += 1) {
+          if (x === poi.x && y === poi.y) continue;
+          if (map.tiles[y]?.[x] === "road" || map.tiles[y]?.[x] === "bridge") {
+            wideRoadNeighbors += 1;
+          }
+        }
+      }
+      assert.ok(
+        wideRoadNeighbors >= 4,
+        `${map.id} clearing at ${poi.x},${poi.y} should sit on a wide path apron`,
+      );
+    }
+  }
+});
+
 test("Roof tile coordinates use the patterned sheet rows and remain in-bounds", () => {
   const world = createHollowHourWorld();
   const harbor = world.mapPlans["marrow-bay-ext"];

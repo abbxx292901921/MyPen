@@ -86,13 +86,13 @@ export const ROUTE_TEMPLATE_REGISTRY: Record<
   RouteChunkTemplate,
   { label: string; minWidth: number; maxTurns: number; deadEnd: boolean }
 > = {
-  straight: { label: "Straight shot", minWidth: 2, maxTurns: 1, deadEnd: false },
-  elbow: { label: "Staggered elbows", minWidth: 2, maxTurns: 3, deadEnd: false },
-  zigzag: { label: "Orthogonal switchbacks", minWidth: 2, maxTurns: 5, deadEnd: false },
-  junction: { label: "Branch junction", minWidth: 2, maxTurns: 3, deadEnd: false },
-  dead_end: { label: "Destination dead end", minWidth: 2, maxTurns: 3, deadEnd: true },
-  waterside: { label: "Waterside passage", minWidth: 2, maxTurns: 3, deadEnd: false },
-  highland_pass: { label: "Highland pass", minWidth: 2, maxTurns: 5, deadEnd: false },
+  straight: { label: "Straight shot", minWidth: 3, maxTurns: 1, deadEnd: false },
+  elbow: { label: "Staggered elbows", minWidth: 3, maxTurns: 3, deadEnd: false },
+  zigzag: { label: "Orthogonal switchbacks", minWidth: 3, maxTurns: 5, deadEnd: false },
+  junction: { label: "Branch junction", minWidth: 3, maxTurns: 3, deadEnd: false },
+  dead_end: { label: "Destination dead end", minWidth: 3, maxTurns: 3, deadEnd: true },
+  waterside: { label: "Waterside passage", minWidth: 3, maxTurns: 3, deadEnd: false },
+  highland_pass: { label: "Highland pass", minWidth: 3, maxTurns: 5, deadEnd: false },
 };
 
 function hash(text: string): number {
