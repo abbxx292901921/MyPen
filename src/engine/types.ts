@@ -379,6 +379,10 @@ export interface ChunkMetadata {
   district?: string;
   purpose?: DeadEndPurpose;
   parentChunkId?: string;
+  /** Full continent cells covered by this chunk's atlas segment. */
+  cells?: Array<{ x: number; y: number }>;
+  orderIndex?: number;
+  chainLength?: number;
 }
 
 export interface HazardPlan {

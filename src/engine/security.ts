@@ -679,6 +679,21 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
           ? (c.purpose as NonNullable<ChunkMetadata["purpose"]>)
           : undefined,
         parentChunkId: c.parentChunkId ? cleanText(c.parentChunkId, 80) : undefined,
+        cells: Array.isArray(c.cells)
+          ? c.cells.slice(0, 80).map((pt) => {
+              const cell = (pt && typeof pt === "object" ? pt : {}) as Record<string, unknown>;
+              return {
+                x: clampInt(cell.x, 0, 24, 0),
+                y: clampInt(cell.y, 0, 15, 0),
+              };
+            })
+          : undefined,
+        orderIndex: Number.isFinite(Number(c.orderIndex))
+          ? clampInt(c.orderIndex, 0, 32, 0)
+          : undefined,
+        chainLength: Number.isFinite(Number(c.chainLength))
+          ? clampInt(c.chainLength, 1, 32, 1)
+          : undefined,
       };
     };
     const sanitizeHazards = (raw: unknown, width: number, height: number): HazardPlan[] | undefined => {

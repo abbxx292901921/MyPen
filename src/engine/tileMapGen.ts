@@ -986,6 +986,19 @@ function normalizeChunkRoutePaths(
   const w = tiles[0].length;
   const idx = (x: number, y: number) => y * w + x;
   const visited = new Set<number>();
+  // Decks end at the shoreline; their dry-land approaches become ordinary road.
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      if (tiles[y][x] !== "bridge") continue;
+      const touchesWater =
+        tiles[y - 1]?.[x] === "water" ||
+        tiles[y + 1]?.[x] === "water" ||
+        tiles[y][x - 1] === "water" ||
+        tiles[y][x + 1] === "water";
+      if (!touchesWater) tiles[y][x] = "road";
+    }
+  }
+
   const safeToWiden = new Set<TileKind>([
     "grass",
     "flower",
@@ -1058,6 +1071,204 @@ function normalizeChunkRoutePaths(
   }
 }
 
+function findTravelerRoute(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+  plan: MapPlan,
+): Array<{ x: number; y: number }> | null {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  const total = w * h;
+  if (total <= 0) return null;
+  const template = plan.chunk?.template || "elbow";
+  const water = plan.chunk?.waterFeature || "none";
+  const stateCount = total * 4;
+  const dist = new Float64Array(stateCount);
+  dist.fill(Number.POSITIVE_INFINITY);
+  const prev = new Int32Array(stateCount);
+  prev.fill(-1);
+  const closed = new Uint8Array(stateCount);
+  const heapStates: number[] = [];
+  const heapCosts: number[] = [];
+  const dirs = [
+    { dx: 0, dy: -1 },
+    { dx: 1, dy: 0 },
+    { dx: 0, dy: 1 },
+    { dx: -1, dy: 0 },
+  ];
+  const heuristic = (x: number, y: number) =>
+    (Math.abs(end.x - x) + Math.abs(end.y - y)) * 0.82;
+  const push = (state: number, cost: number) => {
+    let i = heapStates.length;
+    heapStates.push(state);
+    heapCosts.push(cost);
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (heapCosts[parent] <= cost) break;
+      heapStates[i] = heapStates[parent];
+      heapCosts[i] = heapCosts[parent];
+      i = parent;
+    }
+    heapStates[i] = state;
+    heapCosts[i] = cost;
+  };
+  const pop = (): { state: number; cost: number } | null => {
+    if (heapStates.length === 0) return null;
+    const state = heapStates[0];
+    const cost = heapCosts[0];
+    const lastState = heapStates.pop()!;
+    const lastCost = heapCosts.pop()!;
+    if (heapStates.length > 0) {
+      let i = 0;
+      while (true) {
+        const left = i * 2 + 1;
+        const right = left + 1;
+        if (left >= heapStates.length) break;
+        let child = left;
+        if (right < heapStates.length && heapCosts[right] < heapCosts[left]) child = right;
+        if (heapCosts[child] >= lastCost) break;
+        heapStates[i] = heapStates[child];
+        heapCosts[i] = heapCosts[child];
+        i = child;
+      }
+      heapStates[i] = lastState;
+      heapCosts[i] = lastCost;
+    }
+    return { state, cost };
+  };
+
+  const sx = clamp(start.x, 0, w - 1);
+  const sy = clamp(start.y, 0, h - 1);
+  const gx = clamp(end.x, 0, w - 1);
+  const gy = clamp(end.y, 0, h - 1);
+  for (let dir = 0; dir < 4; dir += 1) {
+    const state = (sy * w + sx) * 4 + dir;
+    dist[state] = 0;
+    push(state, heuristic(sx, sy));
+  }
+
+  let goalState = -1;
+  let guard = 0;
+  while (heapStates.length > 0 && guard < stateCount * 3) {
+    guard += 1;
+    const current = pop()!;
+    if (closed[current.state]) continue;
+    closed[current.state] = 1;
+    const cell = Math.floor(current.state / 4);
+    const direction = current.state % 4;
+    const x = cell % w;
+    const y = Math.floor(cell / w);
+    if (x === gx && y === gy) {
+      goalState = current.state;
+      break;
+    }
+    for (let nd = 0; nd < 4; nd += 1) {
+      const nx = x + dirs[nd].dx;
+      const ny = y + dirs[nd].dy;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      const tile = tiles[ny][nx];
+      let step = 1;
+      if (tile === "road" || tile === "path" || tile === "bridge") step = 0.72;
+      else if (tile === "flower" || tile === "bush") step = 1.12;
+      else if (tile === "tree_small") step = 1.75;
+      else if (tile === "tree") step = 3.4;
+      else if (tile === "rock" || tile === "rubble") step = 7;
+      else if (tile === "cliff") step = 42;
+      else if (tile === "water") step = water === "river" || water === "brook" ? 5.5 : 78;
+      const fromElevation = elevationGrid[y]?.[x] ?? 0;
+      const toElevation = elevationGrid[ny]?.[nx] ?? 0;
+      step += toElevation * (template === "highland_pass" ? 0.65 : 1.7);
+      step += Math.abs(toElevation - fromElevation) * 3.2;
+      const turnPenalty =
+        template === "straight" ? 3.2 : template === "elbow" || template === "waterside" ? 1.25 : 0.52;
+      if (nd !== direction) step += turnPenalty;
+      if ((nd + 2) % 4 === direction) step += 3.5;
+      const nextState = (ny * w + nx) * 4 + nd;
+      const nextDist = dist[current.state] + step;
+      if (nextDist >= dist[nextState]) continue;
+      dist[nextState] = nextDist;
+      prev[nextState] = current.state;
+      push(nextState, nextDist + heuristic(nx, ny));
+    }
+  }
+  if (goalState < 0) return null;
+
+  const cells: Array<{ x: number; y: number }> = [];
+  let cursor = goalState;
+  while (cursor >= 0) {
+    const cell = Math.floor(cursor / 4);
+    cells.push({ x: cell % w, y: Math.floor(cell / w) });
+    cursor = prev[cursor];
+  }
+  cells.reverse();
+  if (cells.length <= 2) return cells;
+  const points: Array<{ x: number; y: number }> = [cells[0]];
+  for (let i = 1; i < cells.length - 1; i += 1) {
+    const before = cells[i - 1];
+    const current = cells[i];
+    const after = cells[i + 1];
+    const d1x = current.x - before.x;
+    const d1y = current.y - before.y;
+    const d2x = after.x - current.x;
+    const d2y = after.y - current.y;
+    if (d1x !== d2x || d1y !== d2y) points.push(current);
+  }
+  points.push(cells[cells.length - 1]);
+  return points;
+}
+
+function roundRoadCorners(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  points: Array<{ x: number; y: number }>,
+): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const before = points[i - 1];
+    const corner = points[i];
+    const after = points[i + 1];
+    const d1x = Math.sign(corner.x - before.x);
+    const d1y = Math.sign(corner.y - before.y);
+    const d2x = Math.sign(after.x - corner.x);
+    const d2y = Math.sign(after.y - corner.y);
+    if (d1x === d2x && d1y === d2y) continue;
+    // A compact 3x3 turnout gives the autotiler inner/outer corner pieces to
+    // work with instead of a hard single-cell right angle.
+    for (let dy = -1; dy <= 1; dy += 1) {
+      for (let dx = -1; dx <= 1; dx += 1) {
+        const x = corner.x + dx;
+        const y = corner.y + dy;
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        const cur = tiles[y][x];
+        if (cur === "door" || cur === "exit" || cur === "shrine") continue;
+        tiles[y][x] = cur === "water" ? "bridge" : "road";
+        elevationGrid[y][x] = 0;
+      }
+    }
+  }
+}
+
+function nestleRouteTrees(tiles: TileKind[][], plan: MapPlan): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  for (let y = 1; y < h - 1; y += 1) {
+    for (let x = 1; x < w - 1; x += 1) {
+      if (tiles[y][x] !== "grass" && tiles[y][x] !== "flower" && tiles[y][x] !== "bush") continue;
+      const besideRoad =
+        isPathLike(tiles[y - 1][x]) ||
+        isPathLike(tiles[y + 1][x]) ||
+        isPathLike(tiles[y][x - 1]) ||
+        isPathLike(tiles[y][x + 1]);
+      if (!besideRoad) continue;
+      const roll = hashString(`${plan.id}:verge:${x}:${y}`) % 100;
+      if (roll < 24) tiles[y][x] = roll < 7 ? "tree" : "tree_small";
+    }
+  }
+}
+
 function buildChunkRouteLayout(
   tiles: TileKind[][],
   elevationGrid: number[][],
@@ -1097,15 +1308,26 @@ function buildChunkRouteLayout(
         y: horizontal ? start.y : clamp(Math.floor(h * 0.76), 5, h - 5),
       };
   const template = plan.chunk?.template || "elbow";
-  const mainPoints = orthogonalRoutePoints(start, end, template, w, h, rng);
+  // Water is planned before the trail so travelers can choose a ford or walk
+  // around a lake. Roads no longer bend for purely geometric reasons.
+  paintChunkWater(tiles, elevationGrid, plan, horizontal, rng);
+  const mainPoints =
+    findTravelerRoute(tiles, elevationGrid, start, end, plan) ||
+    orthogonalRoutePoints(start, end, template, w, h, rng);
   stampRoadPolyline(tiles, elevationGrid, mainPoints, template === "junction" ? 3 : 2);
 
   for (let i = 2; i < (plan.exits || []).length; i += 1) {
     const branch = routeGatePoint(plan, i, w, h);
     const anchor = mainPoints[Math.min(mainPoints.length - 1, Math.max(1, Math.floor(mainPoints.length * (0.35 + i * 0.12))))];
-    const elbow = horizontal ? { x: branch.x, y: anchor.y } : { x: anchor.x, y: branch.y };
-    stampRoadPolyline(tiles, elevationGrid, [anchor, elbow, branch], 2);
+    const branchPoints =
+      findTravelerRoute(tiles, elevationGrid, anchor, branch, plan) ||
+      (horizontal
+        ? [anchor, { x: branch.x, y: anchor.y }, branch]
+        : [anchor, { x: anchor.x, y: branch.y }, branch]);
+    stampRoadPolyline(tiles, elevationGrid, branchPoints, 2);
+    roundRoadCorners(tiles, elevationGrid, branchPoints);
   }
+  roundRoadCorners(tiles, elevationGrid, mainPoints);
 
   if (template === "dead_end") {
     const purpose = plan.chunk?.purpose;
@@ -1119,7 +1341,7 @@ function buildChunkRouteLayout(
     }
   }
 
-  paintChunkWater(tiles, elevationGrid, plan, horizontal, rng);
+  nestleRouteTrees(tiles, plan);
 
   // Lamps are sparse wayfinding accents at actual turns, not repeated set dressing.
   for (let i = 1; i < mainPoints.length - 1; i += 2) {

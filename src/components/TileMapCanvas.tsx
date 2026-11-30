@@ -313,9 +313,6 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
       const grassSrc = useCuteOutdoors
         ? getThemedCute(cute.grassMiddle, "grassMiddle")
         : null;
-      const waterSrc = useCuteOutdoors
-        ? getThemedCute(cute.waterMiddle, "waterMiddle", true)
-        : null;
       const waterTileSrc = useCuteOutdoors
         ? getThemedCute(cute.waterTile, "waterTile", true)
         : null;
@@ -381,18 +378,8 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
                 const nb = tileAt(x + dx, y + dy);
                 return nb === "water" || nb === "bridge" || nb === "dock";
               });
-              if (res.isCenter && waterSrc) {
-                ctx.drawImage(
-                  waterSrc,
-                  CUTE_RECTS.waterFull.x,
-                  CUTE_RECTS.waterFull.y,
-                  CUTE_RECTS.waterFull.w,
-                  CUTE_RECTS.waterFull.h,
-                  px,
-                  py,
-                  TILE_PX,
-                  TILE_PX,
-                );
+              if (res.isCenter) {
+                drawCalmWater(ctx, px, py, TILE_PX, animPhaseRef.current, cellHash);
               } else if (waterTileSrc) {
                 drawGrassBase();
                 ctx.drawImage(
@@ -415,21 +402,7 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
                 ctx.fillRect(px + 11, py + 19, 7, 2);
               }
             } else if (tile === "bridge" || tile === "dock") {
-              if (waterSrc) {
-                ctx.drawImage(
-                  waterSrc,
-                  CUTE_RECTS.waterFull.x,
-                  CUTE_RECTS.waterFull.y,
-                  CUTE_RECTS.waterFull.w,
-                  CUTE_RECTS.waterFull.h,
-                  px,
-                  py,
-                  TILE_PX,
-                  TILE_PX,
-                );
-              } else {
-                drawGrassBase();
-              }
+              drawCalmWater(ctx, px, py, TILE_PX, animPhaseRef.current, cellHash);
               drawBridgeDeck(ctx, mapData.tiles, x, y, px, py, TILE_PX, tile === "dock");
             } else if (tile === "road" || tile === "path" || tile === "exit") {
               drawGrassBase();
@@ -1319,6 +1292,24 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
     </div>
   );
 };
+
+function drawCalmWater(
+  ctx: CanvasRenderingContext2D,
+  px: number,
+  py: number,
+  size: number,
+  phase: number,
+  hash: number,
+): void {
+  // Continuous calm water instead of a different noisy texture in every cell.
+  // Shore autotiles are still drawn separately, so lakes read as one surface.
+  ctx.fillStyle = phase === 0 ? "#397aa5" : "#3a7da8";
+  ctx.fillRect(px, py, size, size);
+  ctx.fillStyle = "rgba(176, 220, 233, 0.18)";
+  const drift = (hash + phase * 5) % 13;
+  if (hash % 4 === 0) ctx.fillRect(px + 4 + drift, py + 8, 9, 1);
+  if (hash % 7 === 0) ctx.fillRect(px + 12 - Math.floor(drift / 2), py + 22, 7, 1);
+}
 
 function drawBridgeDeck(
   ctx: CanvasRenderingContext2D,

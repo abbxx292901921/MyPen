@@ -121,6 +121,43 @@ test("Chunk atlas plans Hollow Hour with city districts, a cave, a dungeon, and 
   );
 });
 
+test("Route chunk coverage is continuous from POI to POI in travel order", () => {
+  const world = createHollowHourWorld();
+  const atlas = world.chunkAtlas!;
+  for (const route of world.routes) {
+    const chain = Object.values(atlas.chunks)
+      .filter((chunk) => chunk.routeId === route.id && chunk.orderIndex !== undefined)
+      .sort((a, b) => (a.orderIndex || 0) - (b.orderIndex || 0));
+    assert.ok(chain.length > 0, `${route.id} must expose ordered route chunks`);
+    const from = Object.values(atlas.chunks).find(
+      (chunk) => chunk.atlasNodeId === route.fromId && (chunk.kind === "poi" || chunk.kind === "city"),
+    );
+    const to = Object.values(atlas.chunks).find(
+      (chunk) => chunk.atlasNodeId === route.toId && (chunk.kind === "poi" || chunk.kind === "city"),
+    );
+    if (from) {
+      assert.ok(
+        chain[0].cells?.some((cell) => cell.x === from.gridX && cell.y === from.gridY),
+        `${route.id} first chunk must touch its source POI`,
+      );
+    }
+    if (to) {
+      assert.ok(
+        chain[chain.length - 1].cells?.some((cell) => cell.x === to.gridX && cell.y === to.gridY),
+        `${route.id} last chunk must touch its destination POI`,
+      );
+    }
+    for (let i = 0; i < chain.length - 1; i += 1) {
+      const current = chain[i];
+      const next = chain[i + 1];
+      const shared = current.cells?.some((a) =>
+        next.cells?.some((b) => a.x === b.x && a.y === b.y),
+      );
+      assert.equal(shared, true, `${route.id} chunks ${i + 1} and ${i + 2} must share a boundary`);
+    }
+  }
+});
+
 test("Generated route and interior chunks enforce path discipline, bridges, roof texture, and hazard reachability", () => {
   const world = createHollowHourWorld();
   const routePlans = Object.values(world.mapPlans).filter((plan) => plan.chunk?.template);

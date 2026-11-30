@@ -205,6 +205,79 @@ function toGate(exit: EdgeExit, targetChunkId: string): IOGate {
   };
 }
 
+function appendManhattan(
+  out: Array<{ x: number; y: number }>,
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  horizontalFirst: boolean,
+  width: number,
+  height: number,
+): void {
+  const push = (x: number, y: number) => {
+    const point = { x: clampInt(x, 0, width - 1), y: clampInt(y, 0, height - 1) };
+    const last = out[out.length - 1];
+    if (!last || last.x !== point.x || last.y !== point.y) out.push(point);
+  };
+  let x = a.x;
+  let y = a.y;
+  push(x, y);
+  const walkX = () => {
+    while (x !== b.x) {
+      x += Math.sign(b.x - x);
+      push(x, y);
+    }
+  };
+  const walkY = () => {
+    while (y !== b.y) {
+      y += Math.sign(b.y - y);
+      push(x, y);
+    }
+  };
+  if (horizontalFirst) {
+    walkX();
+    walkY();
+  } else {
+    walkY();
+    walkX();
+  }
+}
+
+function denseRouteCells(
+  world: WorldDefinition,
+  route: WorldDefinition["routes"][number],
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  minimumCells: number,
+): Array<{ x: number; y: number }> {
+  const width = world.continentGrid?.width || CONTINENT_WIDTH;
+  const height = world.continentGrid?.height || CONTINENT_HEIGHT;
+  const out: Array<{ x: number; y: number }> = [];
+  const raw = route.gridPath && route.gridPath.length >= 2 ? route.gridPath : [a, b];
+  const points = [a, ...raw, b];
+  for (let i = 0; i < points.length - 1; i += 1) {
+    appendManhattan(out, points[i], points[i + 1], (hash(`${route.id}:${i}`) & 1) === 0, width, height);
+  }
+
+  // Very short atlas links still need one cell per playable chunk. Add an
+  // explicit scenic detour instead of stacking several chunks on one square.
+  let detour = 0;
+  while (out.length < minimumCells && detour < 5) {
+    detour += 1;
+    const end = out[out.length - 1];
+    const before = out[Math.max(0, out.length - 2)];
+    const side = (hash(`${route.id}:detour:${detour}`) & 1) === 0 ? 1 : -1;
+    const horizontal = before.y === end.y;
+    const mid = {
+      x: clampInt(end.x + (horizontal ? 0 : side * (2 + detour)), 1, width - 2),
+      y: clampInt(end.y + (horizontal ? side * (2 + detour) : 0), 1, height - 2),
+    };
+    out.pop();
+    appendManhattan(out, before, mid, horizontal, width, height);
+    appendManhattan(out, mid, end, !horizontal, width, height);
+  }
+  return out;
+}
+
 export function buildWorldChunkAtlas(world: WorldDefinition): WorldChunkAtlas {
   const width = world.continentGrid?.width || CONTINENT_WIDTH;
   const height = world.continentGrid?.height || CONTINENT_HEIGHT;
@@ -271,6 +344,9 @@ export function buildWorldChunkAtlas(world: WorldDefinition): WorldChunkAtlas {
       district: old?.district,
       purpose: old?.purpose,
       parentChunkId: old?.parentChunkId,
+      cells: old?.cells || [{ x: gridX, y: gridY }],
+      orderIndex: old?.orderIndex,
+      chainLength: old?.chainLength,
     };
     chunks[chunkId] = {
       ...metadata,
@@ -290,27 +366,34 @@ export function buildWorldChunkAtlas(world: WorldDefinition): WorldChunkAtlas {
     }
   }
 
-  // Route chains receive distinct grid positions along their atlas road polyline.
+  // Route chains own continuous coverage cells from POI to POI. A long atlas
+  // segment remains visibly attached even when one playable chunk spans it.
   for (const route of world.routes) {
     const chain = routeChain(route.mapPlanId, world.mapPlans);
     const from = world.atlasNodes.find((node) => node.id === route.fromId);
     const to = world.atlasNodes.find((node) => node.id === route.toId);
-    if (!from || !to) continue;
+    if (!from || !to || chain.length === 0) continue;
     const a = atlasCoordsToGrid(from.x, from.y);
     const b = atlasCoordsToGrid(to.x, to.y);
-    const path = route.gridPath && route.gridPath.length >= 2 ? route.gridPath : [a, b];
+    const dense = denseRouteCells(world, route, a, b, chain.length + 2);
     chain.forEach((plan, index) => {
       const chunk = chunks[plan.id];
       if (!chunk) return;
-      const t = chain.length <= 1 ? 0.5 : (index + 1) / (chain.length + 1);
-      const pathIndex = Math.min(path.length - 1, Math.max(0, Math.round(t * (path.length - 1))));
-      const pt = plan.chunk?.id
-        ? { x: plan.chunk.gridX, y: plan.chunk.gridY }
-        : path[pathIndex];
-      chunk.gridX = clampInt(pt.x, 0, width - 1);
-      chunk.gridY = clampInt(pt.y, 0, height - 1);
-      chunk.waterFeature = chooseWaterFeature(world, plan, chunk.gridX, chunk.gridY);
-      chunk.mountainInfluence = chooseMountainInfluence(world, plan, chunk.gridX, chunk.gridY);
+      const startIndex = Math.floor((index * (dense.length - 1)) / chain.length);
+      const endIndex = Math.floor(((index + 1) * (dense.length - 1)) / chain.length);
+      const cells = dense.slice(startIndex, Math.max(startIndex + 2, endIndex + 1));
+      const anchor = cells[Math.min(cells.length - 1, Math.max(0, Math.floor(cells.length / 2)))];
+      chunk.cells = cells;
+      chunk.orderIndex = index;
+      chunk.chainLength = chain.length;
+      chunk.gridX = clampInt(anchor.x, 0, width - 1);
+      chunk.gridY = clampInt(anchor.y, 0, height - 1);
+      const featureCell =
+        cells.find((cell) => terrainAt(world, cell.x, cell.y) === "water") ||
+        cells.find((cell) => terrainAt(world, cell.x, cell.y) === "stone" || terrainAt(world, cell.x, cell.y) === "snow") ||
+        anchor;
+      chunk.waterFeature = chooseWaterFeature(world, plan, featureCell.x, featureCell.y);
+      chunk.mountainInfluence = chooseMountainInfluence(world, plan, featureCell.x, featureCell.y);
       chunk.template = chooseTemplate(plan, chunk.waterFeature, chunk.mountainInfluence, index);
     });
   }

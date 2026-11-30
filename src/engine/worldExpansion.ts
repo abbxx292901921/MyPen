@@ -1,4 +1,5 @@
 import { GENERATOR_VERSION } from "./config";
+import { atlasCoordsToGrid } from "./continentGen";
 import { planWorldChunks } from "./chunkGen";
 import { planSettlementBuildings } from "./prefabs";
 import type { ChunkMetadata, EdgeExit, MapPlan, WorldDefinition } from "./types";
@@ -175,22 +176,29 @@ export function expandWorldChunkContent(world: WorldDefinition): WorldDefinition
     const core = plans[`${node.id}-ext`] || plans[node.mapId || ""];
     if (!core || plans[dockId]) continue;
 
+    const nodeGrid = atlasCoordsToGrid(node.x, node.y);
     const base = core.chunk || {
       id: `${node.id}-ext`,
-      gridX: 2,
-      gridY: 2,
+      gridX: nodeGrid.x,
+      gridY: nodeGrid.y,
       biomeTheme: core.biomeTheme || "capital-city",
       waterFeature: core.biome === "harbor" ? "coast" : "none",
       mountainInfluence: 0,
       cityGroupId: node.id,
       district: "core",
     };
-    core.chunk = { ...base, cityGroupId: node.id, district: "core" };
+    core.chunk = {
+      ...base,
+      gridX: nodeGrid.x,
+      gridY: nodeGrid.y,
+      cityGroupId: node.id,
+      district: "core",
+    };
 
     const docks = makeDistrict(plans, world, node.id, "docks", dockId, core.width, Math.min(26, core.height), core.seed + 37);
     const market = makeDistrict(plans, world, node.id, "market", marketId, Math.min(28, core.width), core.height, core.seed + 71);
-    docks.chunk = { ...docks.chunk!, gridX: Math.max(0, base.gridX + 1), gridY: base.gridY };
-    market.chunk = { ...market.chunk!, gridX: base.gridX, gridY: Math.max(0, base.gridY + 1) };
+    docks.chunk = { ...docks.chunk!, gridX: Math.max(0, nodeGrid.x + 1), gridY: nodeGrid.y };
+    market.chunk = { ...market.chunk!, gridX: nodeGrid.x, gridY: Math.max(0, nodeGrid.y + 1) };
 
     connectDistricts(
       plans,
