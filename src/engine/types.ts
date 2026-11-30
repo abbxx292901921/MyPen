@@ -28,7 +28,9 @@ export type BiomeId =
   | "interior-stone"
   | "river-ford"
   | "wooded-clearing"
-  | "overlook";
+  | "overlook"
+  | "cave"
+  | "dungeon";
 
 export type TileKind =
   | "grass"
@@ -65,6 +67,12 @@ export type TileKind =
   | "stair_down"
   | "ladder_up"
   | "ladder_down"
+  | "cave_floor"
+  | "cave_wall"
+  | "lava"
+  | "trap_spikes"
+  | "trap_darts"
+  | "collapse"
   | "exit";
 
 export type BuildingStyle = "timber" | "sandstone" | "light_stone" | "slate";
@@ -87,7 +95,9 @@ export type InteriorTemplateKind =
   | "guardhouse"
   | "cellar"
   | "watchtower"
-  | "crypt";
+  | "crypt"
+  | "cave_greybox"
+  | "dungeon_greybox";
 
 export type WorldBiomeTheme =
   | "forested-town"
@@ -345,6 +355,43 @@ export interface EdgeExit {
   blockReason?: string;
 }
 
+export type ChunkWaterFeature = "none" | "brook" | "river" | "pond" | "lake" | "coast";
+export type RouteChunkTemplate =
+  | "straight"
+  | "elbow"
+  | "zigzag"
+  | "junction"
+  | "dead_end"
+  | "waterside"
+  | "highland_pass";
+export type ChunkNodeKind = "route" | "poi" | "city" | "cave" | "dungeon";
+export type DeadEndPurpose = "overlook" | "campsite" | "secret" | "cave" | "enemy" | "lore_gate";
+
+export interface ChunkMetadata {
+  id: string;
+  gridX: number;
+  gridY: number;
+  biomeTheme: WorldBiomeTheme;
+  template?: RouteChunkTemplate;
+  waterFeature: ChunkWaterFeature;
+  mountainInfluence: number;
+  cityGroupId?: string;
+  district?: string;
+  purpose?: DeadEndPurpose;
+  parentChunkId?: string;
+}
+
+export interface HazardPlan {
+  id: string;
+  kind: "spikes" | "darts" | "lava" | "collapsing_floor";
+  x: number;
+  y: number;
+  dc: number;
+  damage: number;
+  attr: AttrKey;
+  description: string;
+}
+
 export interface MapPlan {
   id: string;
   name: string;
@@ -367,6 +414,8 @@ export interface MapPlan {
   npcs?: MapNpcPlacement[];
   critters?: AmbientCritter[];
   exits?: EdgeExit[];
+  chunk?: ChunkMetadata;
+  hazards?: HazardPlan[];
 }
 
 export interface WarpPoint {
@@ -432,6 +481,8 @@ export interface TileMapData {
   npcs: NpcToken[];
   critters?: AmbientCritter[];
   encounterZones: EncounterZone[];
+  chunk?: ChunkMetadata;
+  hazards?: HazardPlan[];
 }
 
 export interface TilePatch {
@@ -537,6 +588,7 @@ export interface POIChunk {
   biomeTheme: WorldBiomeTheme;
   mapPlanId: string;
   subFloorMapIds: string[];
+  districtMapIds?: string[];
   gates: IOGate[];
   atlasX: number;
   atlasY: number;
@@ -575,6 +627,42 @@ export interface RegionBiomeGrid {
   }>;
 }
 
+export interface ChunkAtlasNode extends ChunkMetadata {
+  kind: ChunkNodeKind;
+  name: string;
+  mapPlanId: string;
+  atlasNodeId?: string;
+  routeId?: string;
+  gates: IOGate[];
+}
+
+export interface ChunkCityGroup {
+  id: string;
+  name: string;
+  atlasNodeId: string;
+  chunkIds: string[];
+  waterfront: boolean;
+}
+
+export interface WorldChunkAtlas {
+  version: 1;
+  seed: number;
+  width: number;
+  height: number;
+  chunks: Record<string, ChunkAtlasNode>;
+  cityGroups: Record<string, ChunkCityGroup>;
+  hydrology: Array<{
+    id: string;
+    kind: "river" | "tributary" | "lake";
+    chunkIds: string[];
+  }>;
+  mountainRanges: Array<{
+    id: string;
+    name: string;
+    chunkIds: string[];
+  }>;
+}
+
 export interface WorldDefinition {
   id: string;
   version: number;
@@ -598,6 +686,7 @@ export interface WorldDefinition {
   worldSeed?: string;
   geographySpec?: WorldGeographySpec;
   continentGrid?: ContinentGridData;
+  chunkAtlas?: WorldChunkAtlas;
   chunkGraph?: WorldChunkGraph;
   regionBiomeGrid?: RegionBiomeGrid;
 }

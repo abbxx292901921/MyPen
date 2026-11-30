@@ -10,9 +10,11 @@ import type {
   BuildingStyle,
   CheckResult,
   CheckSpec,
+  ChunkMetadata,
   ContinentGridData,
   ContinentTerrain,
   EquipSlot,
+  HazardPlan,
   InteriorTemplateKind,
   InventoryItem,
   LandmarkStampKind,
@@ -495,6 +497,8 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
     "river-ford",
     "wooded-clearing",
     "overlook",
+    "cave",
+    "dungeon",
   ];
   const VALID_EVENT_KINDS: readonly RouteEventSpec["kind"][] = [
     "trader",
@@ -624,7 +628,82 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
       "cellar",
       "watchtower",
       "crypt",
+      "cave_greybox",
+      "dungeon_greybox",
     ];
+    const VALID_CHUNK_WATER: readonly ChunkMetadata["waterFeature"][] = [
+      "none",
+      "brook",
+      "river",
+      "pond",
+      "lake",
+      "coast",
+    ];
+    const VALID_ROUTE_TEMPLATES: readonly NonNullable<ChunkMetadata["template"]>[] = [
+      "straight",
+      "elbow",
+      "zigzag",
+      "junction",
+      "dead_end",
+      "waterside",
+      "highland_pass",
+    ];
+    const VALID_CHUNK_PURPOSES: readonly NonNullable<ChunkMetadata["purpose"]>[] = [
+      "overlook",
+      "campsite",
+      "secret",
+      "cave",
+      "enemy",
+      "lore_gate",
+    ];
+    const sanitizeChunk = (raw: unknown, fallbackId: string): ChunkMetadata | undefined => {
+      if (!raw || typeof raw !== "object") return undefined;
+      const c = raw as Record<string, unknown>;
+      return {
+        id: cleanText(c.id, 80, fallbackId),
+        gridX: clampInt(c.gridX, 0, 24, 2),
+        gridY: clampInt(c.gridY, 0, 15, 2),
+        biomeTheme: VALID_THEMES.includes(c.biomeTheme as WorldBiomeTheme)
+          ? (c.biomeTheme as WorldBiomeTheme)
+          : "forested-town",
+        template: VALID_ROUTE_TEMPLATES.includes(c.template as NonNullable<ChunkMetadata["template"]>)
+          ? (c.template as NonNullable<ChunkMetadata["template"]>)
+          : undefined,
+        waterFeature: VALID_CHUNK_WATER.includes(c.waterFeature as ChunkMetadata["waterFeature"])
+          ? (c.waterFeature as ChunkMetadata["waterFeature"])
+          : "none",
+        mountainInfluence: clampNum(c.mountainInfluence, 0, 1, 0),
+        cityGroupId: c.cityGroupId ? cleanText(c.cityGroupId, 60) : undefined,
+        district: c.district ? cleanText(c.district, 40) : undefined,
+        purpose: VALID_CHUNK_PURPOSES.includes(c.purpose as NonNullable<ChunkMetadata["purpose"]>)
+          ? (c.purpose as NonNullable<ChunkMetadata["purpose"]>)
+          : undefined,
+        parentChunkId: c.parentChunkId ? cleanText(c.parentChunkId, 80) : undefined,
+      };
+    };
+    const sanitizeHazards = (raw: unknown, width: number, height: number): HazardPlan[] | undefined => {
+      if (!Array.isArray(raw)) return undefined;
+      return raw
+        .slice(0, 24)
+        .map((item, index) => {
+          const hr = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+          const kind = (["spikes", "darts", "lava", "collapsing_floor"] as const).includes(
+            hr.kind as HazardPlan["kind"],
+          )
+            ? (hr.kind as HazardPlan["kind"])
+            : "spikes";
+          return {
+            id: cleanText(hr.id, 80, `hazard-${index}`),
+            kind,
+            x: clampInt(hr.x, 1, width - 2, 2),
+            y: clampInt(hr.y, 1, height - 2, 2),
+            dc: clampInt(hr.dc, 8, 20, 12),
+            damage: clampInt(hr.damage, 1, 20, 4),
+            attr: ATTRS.includes(hr.attr as AttrKey) ? (hr.attr as AttrKey) : "dex",
+            description: cleanText(hr.description, 240),
+          };
+        });
+    };
     const VALID_PORTALS = new Set([
       "exit",
       "door",
@@ -745,6 +824,8 @@ export function validateWorldImport(raw: unknown): WorldDefinition {
             };
           })
         : undefined,
+      chunk: sanitizeChunk(p.chunk, cleanId),
+      hazards: sanitizeHazards(p.hazards, width, height),
       exits: Array.isArray(p.exits)
         ? p.exits.slice(0, 12).map((ex, ei) => {
             const er = (ex && typeof ex === "object" ? ex : {}) as Record<string, unknown>;

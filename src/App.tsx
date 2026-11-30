@@ -339,6 +339,7 @@ export default function App() {
               onAskAurora={mapActions.handleAskAurora}
               onTalkNpc={mapActions.handleTalkNpc}
               onInspectPoi={mapActions.handleInspectPoi}
+              onRebuildDemoTerrain={workspace.handleRebuildDemoTerrain}
             />
           </section>
         )}

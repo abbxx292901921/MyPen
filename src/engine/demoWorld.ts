@@ -1,4 +1,5 @@
 import { GENERATOR_VERSION } from "./config";
+import { expandWorldChunkContent } from "./worldExpansion";
 import { deriveContinentFromWorld } from "./continentGen";
 import { planSettlementBuildings } from "./prefabs";
 import { buildWorldChunkGraphAndRegionBiomeGrid } from "./worldGraph";
@@ -1257,6 +1258,9 @@ export function createHollowHourWorld(): WorldDefinition {
     ],
   };
   world.continentGrid = deriveContinentFromWorld(world);
+  const planned = expandWorldChunkContent(world);
+  world.mapPlans = planned.mapPlans;
+  world.chunkAtlas = planned.chunkAtlas;
   const { chunkGraph, regionBiomeGrid } = buildWorldChunkGraphAndRegionBiomeGrid(world);
   world.chunkGraph = chunkGraph;
   world.regionBiomeGrid = regionBiomeGrid;

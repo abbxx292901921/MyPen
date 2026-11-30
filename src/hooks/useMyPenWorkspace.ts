@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ACTIVE_SAVE_KEY, GENERATOR_VERSION } from "../engine/config";
 import { buildWorldGraphFromCustomMap } from "../engine/continentGen";
+import { expandWorldChunkContent } from "../engine/worldExpansion";
+import { buildWorldChunkGraphAndRegionBiomeGrid, verifyWorldChunkGraph } from "../engine/worldGraph";
 import { createHollowHourWorld, DEMO_OPENING } from "../engine/demoWorld";
 import {
   canDeleteSaveSlot,
@@ -19,8 +21,8 @@ import {
   type CharacterImportPreview,
   type ValidatedSaveImport,
 } from "../engine/security";
-import { clone, createInitialProgress, hydrateProgress } from "../engine/state";
-import { hashString } from "../engine/tileMapGen";
+import { bumpWorldVersion, clone, createInitialProgress, hydrateProgress } from "../engine/state";
+import { findNearestWalkableTile, generateTileMapFromPlan, hashString } from "../engine/tileMapGen";
 import type { TurnTokenManager } from "../engine/turnController";
 import type { PendingImportPayload } from "../components/ImportPreviewModal";
 import {
@@ -68,6 +70,14 @@ function writeActiveSavePointer(saveId: string): void {
   } catch {
     // Ignore storage quota / privacy mode errors
   }
+}
+
+function nextSaveNodeId(
+  save: SaveProgress,
+  plan: { atlasNodeId: string | null },
+): string | null {
+  if (save.currentNodeId) return save.currentNodeId;
+  return plan.atlasNodeId;
 }
 
 function downloadJson(filename: string, payload: unknown) {
@@ -589,7 +599,14 @@ export function useMyPenWorkspace({
         mapMode: "custom",
         continentGrid: built.grid,
       };
-      const freshSave = createInitialProgress(newWorld);
+      const expandedWorld = expandWorldChunkContent(newWorld);
+      const finalWorld: WorldDefinition = {
+        ...expandedWorld,
+        id: newWorld.id,
+        seed: newWorld.seed,
+        mapMode: "custom",
+      };
+      const freshSave = createInitialProgress(finalWorld);
       freshSave.recap = newWorld.premise;
       const openingMsg: TranscriptMessage = {
         id: regenerateId("msg"),
@@ -606,7 +623,7 @@ export function useMyPenWorkspace({
         stateAfter: clone(freshSave),
       };
       await commitSaveBundleAtomic({
-        world: newWorld,
+        world: finalWorld,
         save: freshSave,
         messages: [openingMsg],
       });
@@ -643,6 +660,80 @@ export function useMyPenWorkspace({
     await loadWorkspace(fresh.id);
     showToast("Scenario restarted cleanly.", "info");
   }, [activeSave, activeWorld, busy, loadWorkspace, nextTimestamp, showToast, tokenMgrRef]);
+
+  const handleRebuildDemoTerrain = useCallback(async () => {
+    if (!activeSave || !activeWorld || busy) return;
+    if (activeWorld.id !== "the-hollow-hour") {
+      showToast("Rebuild demo terrain is currently only available for the Hollow Hour demo.", "warn");
+      return;
+    }
+    if (activeSave.journey) {
+      showToast("Finish or cancel the active journey before rebuilding terrain.", "warn");
+      return;
+    }
+    tokenMgrRef.current.invalidate();
+
+    const source = createHollowHourWorld();
+    const expanded = expandWorldChunkContent({
+      ...source,
+      id: activeWorld.id,
+      lore: [...activeWorld.lore, ...source.lore.filter((entry) => !activeWorld.lore.some((old) => old.id === entry.id))],
+    });
+
+    const nextWorld: WorldDefinition = {
+      ...activeWorld,
+      mapPlans: expanded.mapPlans,
+      continentGrid: expanded.continentGrid,
+      chunkAtlas: expanded.chunkAtlas,
+      atlasNodes: expanded.atlasNodes,
+      routes: expanded.routes,
+      startingLocationId: expanded.startingLocationId,
+      startingMapId: expanded.startingMapId,
+      geographySpec: expanded.geographySpec,
+      npcTemplates: activeWorld.npcTemplates,
+      questTemplates: activeWorld.questTemplates,
+      customBackgroundAssetId: activeWorld.customBackgroundAssetId,
+      mapMode: activeWorld.mapMode,
+      worldSeed: activeWorld.worldSeed,
+      version: activeWorld.version + 1,
+      generatorVersion: GENERATOR_VERSION,
+    };
+
+    const { chunkGraph, regionBiomeGrid } = buildWorldChunkGraphAndRegionBiomeGrid(nextWorld);
+    nextWorld.chunkGraph = chunkGraph;
+    nextWorld.regionBiomeGrid = regionBiomeGrid;
+    const graphIssues = verifyWorldChunkGraph(chunkGraph, nextWorld.mapPlans);
+    if (graphIssues.length > 0) {
+      showToast(`Terrain rebuilt with ${graphIssues.length} chunk warnings.`, "warn");
+    }
+
+    const targetPlan =
+      nextWorld.mapPlans[activeSave.currentMapId] ||
+      nextWorld.mapPlans[nextWorld.startingMapId] ||
+      Object.values(nextWorld.mapPlans)[0];
+    if (!targetPlan) {
+      showToast("Rebuild failed: no map plans available.", "error");
+      return;
+    }
+    const patched = activeSave.mapPatches[targetPlan.id] || [];
+    const rebuiltMap = generateTileMapFromPlan(targetPlan, patched);
+    const safePos = findNearestWalkableTile(rebuiltMap, activeSave.playerPos);
+
+    const nextSave: SaveProgress = {
+      ...activeSave,
+      worldId: nextWorld.id,
+      currentMapId: targetPlan.id,
+      currentNodeId:
+        targetPlan.atlasNodeId ?? nextSaveNodeId(activeSave, targetPlan) ?? "",
+      playerPos: safePos,
+      location: targetPlan.name,
+      mapPatches: { ...activeSave.mapPatches },
+    };
+
+    await commitSaveBundleAtomic({ world: nextWorld, save: nextSave, messages: [] });
+    await loadWorkspace(nextSave.id);
+    showToast("Demo terrain rebuilt in place. Story, cast, loot, and discoveries were kept.", "info");
+  }, [activeSave, activeWorld, busy, loadWorkspace, showToast, tokenMgrRef]);
 
   const handleClearAllData = useCallback(async () => {
     tokenMgrRef.current.invalidate();
@@ -687,6 +778,7 @@ export function useMyPenWorkspace({
     handleLaunchArchitectWorld,
     handleStartCampaignOnCustomMap,
     handleRestartScenario,
+    handleRebuildDemoTerrain,
     handleClearAllData,
   };
 }

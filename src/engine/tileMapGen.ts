@@ -1,4 +1,5 @@
 import { GENERATOR_VERSION } from "./config";
+import { CHUNK_BIOME_REGISTRY } from "./chunkGen";
 import {
   applyInteriorTemplate,
   buildingStyleForTheme,
@@ -62,6 +63,10 @@ export const WALKABLE_TILES = new Set<TileKind>([
   "stair_down",
   "ladder_up",
   "ladder_down",
+  "cave_floor",
+  "trap_spikes",
+  "trap_darts",
+  "collapse",
 ]);
 
 const ELEVATION_PORTAL_TILES = new Set<TileKind>([
@@ -209,7 +214,12 @@ export function generateTileMapFromPlan(
   const elevationGrid: number[][] = [];
   const buildingStyleGrid: (BuildingStyle | null)[][] = [];
   const windowMask: boolean[][] = [];
-  const baseTile: TileKind = plan.kind === "interior" ? "floor" : "grass";
+  const baseTile: TileKind =
+    plan.kind === "interior"
+      ? plan.biome === "cave" || plan.biome === "dungeon"
+        ? "cave_floor"
+        : "floor"
+      : "grass";
 
   for (let y = 0; y < height; y += 1) {
     const row: TileKind[] = [];
@@ -232,9 +242,17 @@ export function generateTileMapFromPlan(
     const template =
       plan.interiorTemplate ||
       pickInteriorTemplateKind(plan.biome, `${plan.id} ${plan.name}`, plan.seed);
-    applyInteriorTemplate(tiles, windowMask, width, height, template, plan.seed, rng);
+    if (template === "cave_greybox" || template === "dungeon_greybox") {
+      buildGreyboxInteriorLayout(tiles, elevationGrid, width, height, plan, template, rng);
+    } else {
+      applyInteriorTemplate(tiles, windowMask, width, height, template, plan.seed, rng);
+    }
   } else if (plan.kind === "route") {
-    buildRouteLayout(tiles, elevationGrid, width, height, plan, biomeTheme, rng);
+    if (plan.chunk) {
+      buildChunkRouteLayout(tiles, elevationGrid, width, height, plan, biomeTheme, rng);
+    } else {
+      buildLegacyRouteLayout(tiles, elevationGrid, width, height, plan, biomeTheme, rng);
+    }
   } else if (plan.kind === "pocket") {
     buildPocketLayout(tiles, elevationGrid, width, height, plan, rng);
   } else {
@@ -249,7 +267,7 @@ export function generateTileMapFromPlan(
     const by = clamp(b.y, 1, height - 4);
     const bw = clamp(b.w, 3, width - bx - 1);
     const bh = clamp(b.h, 3, height - by - 1);
-    const roofRows = bh <= 3 ? 1 : Math.max(2, Math.floor(bh / 2));
+    const roofRows = bh <= 3 ? 1 : Math.max(2, Math.ceil(bh / 2));
     const bStyle: BuildingStyle =
       b.style || plan.buildingStyle || buildingStyleForTheme(biomeTheme, bIdx);
     const doorOff = clamp(b.doorOffsetX ?? Math.floor(bw / 2), 1, bw - 2);
@@ -303,7 +321,7 @@ export function generateTileMapFromPlan(
     });
   });
 
-  const isLargeRoute = plan.kind === "route" && width * height > 4096;
+  const isLargeRoute = plan.kind === "route" && (Boolean(plan.chunk) || width * height > 4096);
 
   // Place edge / door / stair / ladder exits
   for (const ex of plan.exits || []) {
@@ -336,7 +354,15 @@ export function generateTileMapFromPlan(
     if (isLargeRoute) {
       connectPointToRouteSpine(tiles, elevationGrid, exX, exY, 2);
     } else {
-      carvePath(tiles, elevationGrid, plan.spawn.x, plan.spawn.y, exX, exY);
+      carvePath(
+        tiles,
+        elevationGrid,
+        plan.spawn.x,
+        plan.spawn.y,
+        exX,
+        exY,
+        plan.biome === "cave" || plan.biome === "dungeon" ? "cave_floor" : "road",
+      );
     }
   }
 
@@ -353,15 +379,28 @@ export function generateTileMapFromPlan(
     const px = clamp(p.x, 1, width - 2);
     const py = clamp(p.y, 1, height - 2);
     if (!isTileWalkable(tiles[py][px])) {
-      tiles[py][px] = plan.kind === "interior" ? "floor" : "road";
+      tiles[py][px] =
+        plan.kind === "interior"
+          ? plan.biome === "cave" || plan.biome === "dungeon"
+            ? "cave_floor"
+            : "floor"
+          : "road";
     }
     if (p.kind === "rest" && plan.kind !== "interior") {
       tiles[py][px] = "shrine";
     }
     if (isLargeRoute) {
-      connectPointToRouteSpine(tiles, elevationGrid, px, py, p.kind === "secret" ? 1 : 2);
+      connectPointToRouteSpine(tiles, elevationGrid, px, py, 2);
     } else {
-      carvePath(tiles, elevationGrid, plan.spawn.x, plan.spawn.y, px, py);
+      carvePath(
+        tiles,
+        elevationGrid,
+        plan.spawn.x,
+        plan.spawn.y,
+        px,
+        py,
+        plan.biome === "cave" || plan.biome === "dungeon" ? "cave_floor" : "road",
+      );
     }
     return { ...p, x: px, y: py };
   });
@@ -371,7 +410,15 @@ export function generateTileMapFromPlan(
     const nx = clamp(n.x, 1, width - 2);
     const ny = clamp(n.y, 1, height - 2);
     if (!isTileWalkable(tiles[ny][nx])) {
-      tiles[ny][nx] = plan.kind === "interior" ? "floor" : "road";
+      tiles[ny][nx] =
+        plan.kind === "interior"
+          ? plan.biome === "cave" || plan.biome === "dungeon"
+            ? "cave_floor"
+            : "floor"
+          : "road";
+    }
+    if (plan.kind === "route" && (plan.chunk || width * height > 4096)) {
+      connectPointToRouteSpine(tiles, elevationGrid, nx, ny, 2);
     }
     return { ...n, x: nx, y: ny };
   });
@@ -382,7 +429,12 @@ export function generateTileMapFromPlan(
     y: clamp(plan.spawn.y, 0, height - 1),
   };
   if (!isTileWalkable(tiles[spawn.y][spawn.x])) {
-    tiles[spawn.y][spawn.x] = plan.kind === "interior" ? "floor" : "road";
+    tiles[spawn.y][spawn.x] =
+      plan.kind === "interior"
+        ? plan.biome === "cave" || plan.biome === "dungeon"
+          ? "cave_floor"
+          : "floor"
+        : "road";
   }
 
   // Guarantee clear N-S ramp up onto highland-cliff town upper terrace before cliff rims are painted
@@ -450,6 +502,10 @@ export function generateTileMapFromPlan(
     }
   }
 
+  // Final path sanitation for chunked routes: one-tile islands disappear and
+  // one-wide spurs gain a 2x2 minimum. Legacy generators keep their old behavior.
+  if (plan.chunk?.template) normalizeChunkRoutePaths(tiles, elevationGrid);
+
   // Generate animated ambient critters (farm animals in towns, slimes/skeletons on routes/crypts)
   const critters: AmbientCritter[] = plan.critters
     ? [...plan.critters]
@@ -490,6 +546,8 @@ export function generateTileMapFromPlan(
     npcs,
     critters,
     encounterZones,
+    chunk: plan.chunk,
+    hazards: plan.hazards?.map((hazard) => ({ ...hazard })),
   };
 }
 
@@ -709,7 +767,471 @@ function drawSplineRoad(
   }
 }
 
-function buildRouteLayout(
+function routeGatePoint(
+  plan: MapPlan,
+  index: number,
+  w: number,
+  h: number,
+): { x: number; y: number } {
+  const exit = plan.exits?.[index];
+  if (exit) {
+    return {
+      x: clamp(exit.x, 0, w - 1),
+      y: clamp(exit.y, 0, h - 1),
+    };
+  }
+  const horizontal = w >= h;
+  return index === 0
+    ? { x: horizontal ? 0 : Math.floor(w / 2), y: horizontal ? Math.floor(h / 2) : 0 }
+    : { x: horizontal ? w - 1 : Math.floor(w / 2), y: horizontal ? Math.floor(h / 2) : h - 1 };
+}
+
+function stampRoadSegment(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  width: number,
+): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  const horizontal = a.y === b.y;
+  const vertical = a.x === b.x;
+  if (!horizontal && !vertical) {
+    const elbow = { x: b.x, y: a.y };
+    stampRoadSegment(tiles, elevationGrid, a, elbow, width);
+    stampRoadSegment(tiles, elevationGrid, elbow, b, width);
+    return;
+  }
+  const minX = clamp(Math.min(a.x, b.x), 0, w - 1);
+  const maxX = clamp(Math.max(a.x, b.x), 0, w - 1);
+  const minY = clamp(Math.min(a.y, b.y), 0, h - 1);
+  const maxY = clamp(Math.max(a.y, b.y), 0, h - 1);
+  for (let y = minY; y <= maxY; y += 1) {
+    for (let x = minX; x <= maxX; x += 1) {
+      for (let brush = 0; brush < width; brush += 1) {
+        const px = clamp(x + (vertical ? brush : 0), 0, w - 1);
+        const py = clamp(y + (horizontal ? brush : 0), 0, h - 1);
+        const cur = tiles[py][px];
+        if (cur === "door" || cur === "exit" || cur === "shrine") continue;
+        tiles[py][px] = cur === "water" ? "bridge" : "road";
+        elevationGrid[py][px] = 0;
+      }
+    }
+  }
+}
+
+function stampRoadPolyline(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  points: Array<{ x: number; y: number }>,
+  width: number,
+): void {
+  for (let i = 0; i < points.length - 1; i += 1) {
+    stampRoadSegment(tiles, elevationGrid, points[i], points[i + 1], width);
+  }
+}
+
+function orthogonalRoutePoints(
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+  template: NonNullable<MapPlan["chunk"]>["template"],
+  w: number,
+  h: number,
+  rng: () => number,
+): Array<{ x: number; y: number }> {
+  const horizontal = Math.abs(end.x - start.x) >= Math.abs(end.y - start.y);
+  const turns = template === "straight" ? 1 : template === "elbow" || template === "waterside" ? 3 : 5;
+  const points: Array<{ x: number; y: number }> = [start];
+  const count = Math.max(1, Math.floor(turns / 2));
+  let previous = start;
+  for (let i = 1; i <= count; i += 1) {
+    const t = i / (count + 1);
+    const sign = i % 2 === 1 ? 1 : -1;
+    if (horizontal) {
+      const x = clamp(Math.round(start.x + (end.x - start.x) * t), 3, w - 4);
+      const amplitude = template === "straight" ? 0 : Math.max(3, Math.floor(h * (template === "zigzag" || template === "highland_pass" ? 0.26 : 0.18)));
+      const y = clamp(Math.round(start.y + (end.y - start.y) * t + sign * amplitude * (0.55 + rng() * 0.45)), 4, h - 5);
+      points.push({ x, y: previous.y }, { x, y });
+    } else {
+      const y = clamp(Math.round(start.y + (end.y - start.y) * t), 3, h - 4);
+      const amplitude = template === "straight" ? 0 : Math.max(3, Math.floor(w * (template === "zigzag" || template === "highland_pass" ? 0.26 : 0.18)));
+      const x = clamp(Math.round(start.x + (end.x - start.x) * t + sign * amplitude * (0.55 + rng() * 0.45)), 4, w - 5);
+      points.push({ x: previous.x, y }, { x, y });
+    }
+    previous = points[points.length - 1];
+  }
+  const last = points[points.length - 1];
+  if (horizontal) points.push({ x: end.x, y: last.y });
+  else points.push({ x: last.x, y: end.y });
+  points.push(end);
+  return points.filter((point, index) => index === 0 || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
+}
+
+function paintChunkMountains(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  plan: MapPlan,
+  influence: number,
+): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  const phase = (plan.seed % 997) * 0.013;
+  for (let y = 1; y < h - 1; y += 1) {
+    for (let x = 1; x < w - 1; x += 1) {
+      const broad =
+        Math.sin(x * 0.055 + phase) * 0.72 +
+        Math.cos(y * 0.073 - phase * 0.7) * 0.58 +
+        Math.sin((x + y) * 0.027 + phase * 1.3) * 0.42;
+      const height = clamp(Math.floor((broad + 1.25) * influence * 1.45), 0, 3);
+      elevationGrid[y][x] = height;
+      if (height >= 2) {
+        const roll = hashString(`${plan.id}:rock:${x}:${y}`) % 10;
+        if (roll < 3) tiles[y][x] = "rock";
+      }
+    }
+  }
+}
+
+function stampWaterSegment(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  width: number,
+): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  const horizontal = a.y === b.y;
+  const minX = clamp(Math.min(a.x, b.x), 0, w - 1);
+  const maxX = clamp(Math.max(a.x, b.x), 0, w - 1);
+  const minY = clamp(Math.min(a.y, b.y), 0, h - 1);
+  const maxY = clamp(Math.max(a.y, b.y), 0, h - 1);
+  for (let y = minY; y <= maxY; y += 1) {
+    for (let x = minX; x <= maxX; x += 1) {
+      for (let brush = 0; brush < width; brush += 1) {
+        const px = clamp(x + (!horizontal ? brush : 0), 0, w - 1);
+        const py = clamp(y + (horizontal ? brush : 0), 0, h - 1);
+        const cur = tiles[py][px];
+        if (cur === "door" || cur === "exit" || cur === "shrine") continue;
+        tiles[py][px] = cur === "road" || cur === "path" || cur === "bridge" ? "bridge" : "water";
+        elevationGrid[py][px] = 0;
+      }
+    }
+  }
+}
+
+function paintChunkWater(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  plan: MapPlan,
+  horizontalRoad: boolean,
+  rng: () => number,
+): void {
+  const feature = plan.chunk?.waterFeature || "none";
+  if (feature === "none") return;
+  const h = tiles.length;
+  const w = tiles[0].length;
+
+  if (feature === "pond" || feature === "lake" || feature === "coast") {
+    const rx = feature === "pond" ? clamp(Math.floor(w * 0.07), 4, 8) : clamp(Math.floor(w * 0.12), 8, 17);
+    const ry = feature === "pond" ? clamp(Math.floor(h * 0.1), 3, 6) : clamp(Math.floor(h * 0.18), 6, 13);
+    const cx = clamp(Math.floor(w * (0.35 + rng() * 0.3)), rx + 2, w - rx - 3);
+    const cy = clamp(Math.floor(h * (rng() < 0.5 ? 0.22 : 0.78)), ry + 2, h - ry - 3);
+    for (let y = Math.max(1, cy - ry - 1); y <= Math.min(h - 2, cy + ry + 1); y += 1) {
+      for (let x = Math.max(1, cx - rx - 1); x <= Math.min(w - 2, cx + rx + 1); x += 1) {
+        const jitter = ((hashString(`${plan.id}:shore:${x}:${y}`) % 100) / 100 - 0.5) * 0.16;
+        const d = ((x - cx) * (x - cx)) / (rx * rx) + ((y - cy) * (y - cy)) / (ry * ry);
+        if (d > 1 + jitter) continue;
+        const cur = tiles[y][x];
+        // Roads skim a lake shore; only rivers and brooks receive bridges.
+        if (cur === "road" || cur === "path" || cur === "exit" || cur === "door" || cur === "shrine") continue;
+        tiles[y][x] = "water";
+        elevationGrid[y][x] = 0;
+      }
+    }
+    return;
+  }
+
+  const width = feature === "river" ? 3 : 2;
+  const base = horizontalRoad ? Math.floor(w * (0.42 + rng() * 0.2)) : Math.floor(h * (0.42 + rng() * 0.2));
+  const span = horizontalRoad ? h : w;
+  const points: Array<{ x: number; y: number }> = [];
+  let offset = 0;
+  for (let step = 0; step <= span; step += 12) {
+    if (step > 0 && rng() < 0.78) offset += rng() < 0.5 ? -2 : 2;
+    offset = clamp(offset, -6, 6);
+    points.push(horizontalRoad ? { x: clamp(base + offset, 2, w - 4), y: clamp(step, 0, h - 1) } : { x: clamp(step, 0, w - 1), y: clamp(base + offset, 2, h - 4) });
+  }
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    const elbow = horizontalRoad ? { x: b.x, y: a.y } : { x: a.x, y: b.y };
+    stampWaterSegment(tiles, elevationGrid, a, elbow, width);
+    stampWaterSegment(tiles, elevationGrid, elbow, b, width);
+  }
+}
+
+const NORMALIZED_PATH_TILES = new Set<TileKind>(["road", "path", "bridge"]);
+
+function isPathLike(tile: TileKind | undefined): boolean {
+  return Boolean(tile && NORMALIZED_PATH_TILES.has(tile));
+}
+
+function normalizeChunkRoutePaths(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+): void {
+  const h = tiles.length;
+  const w = tiles[0].length;
+  const idx = (x: number, y: number) => y * w + x;
+  const visited = new Set<number>();
+  const safeToWiden = new Set<TileKind>([
+    "grass",
+    "flower",
+    "bush",
+    "tree",
+    "tree_small",
+    "rock",
+    "rubble",
+  ]);
+
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      if (!isPathLike(tiles[y][x]) || visited.has(idx(x, y))) continue;
+      const component: Array<{ x: number; y: number }> = [];
+      const queue: Array<{ x: number; y: number }> = [{ x, y }];
+      visited.add(idx(x, y));
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        component.push(cur);
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = cur.x + dx;
+          const ny = cur.y + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          if (!isPathLike(tiles[ny][nx]) || visited.has(idx(nx, ny))) continue;
+          visited.add(idx(nx, ny));
+          queue.push({ x: nx, y: ny });
+        }
+      }
+
+      const minX = Math.min(...component.map((point) => point.x));
+      const maxX = Math.max(...component.map((point) => point.x));
+      const minY = Math.min(...component.map((point) => point.y));
+      const maxY = Math.max(...component.map((point) => point.y));
+      if (component.length === 1) {
+        const only = component[0];
+        if (tiles[only.y][only.x] !== "bridge") tiles[only.y][only.x] = "grass";
+        elevationGrid[only.y][only.x] = 0;
+        continue;
+      }
+
+      if (maxX - minX < 1) {
+        for (const point of component) {
+          if (point.x <= 1 || point.x >= w - 2) continue;
+          const side = safeToWiden.has(tiles[point.y][point.x - 1])
+            ? point.x - 1
+            : safeToWiden.has(tiles[point.y][point.x + 1])
+              ? point.x + 1
+              : -1;
+          if (side !== -1) {
+            tiles[point.y][side] = "road";
+            elevationGrid[point.y][side] = 0;
+          }
+        }
+      }
+      if (maxY - minY < 1) {
+        for (const point of component) {
+          if (point.y <= 1 || point.y >= h - 2) continue;
+          const side = safeToWiden.has(tiles[point.y - 1][point.x])
+            ? point.y - 1
+            : safeToWiden.has(tiles[point.y + 1][point.x])
+              ? point.y + 1
+              : -1;
+          if (side !== -1) {
+            tiles[side][point.x] = "road";
+            elevationGrid[side][point.x] = 0;
+          }
+        }
+      }
+    }
+  }
+}
+
+function buildChunkRouteLayout(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  w: number,
+  h: number,
+  plan: MapPlan,
+  theme: WorldBiomeTheme,
+  rng: () => number,
+): void {
+  const biome = CHUNK_BIOME_REGISTRY[theme];
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      if (y === 0 || x === 0 || y === h - 1 || x === w - 1) {
+        tiles[y][x] = "tree";
+        continue;
+      }
+      const roll = rng();
+      if (roll < biome.treeDensity * 0.62) tiles[y][x] = "tree";
+      else if (roll < biome.treeDensity) tiles[y][x] = "tree_small";
+      else if (roll < biome.treeDensity + 0.035) tiles[y][x] = "flower";
+      else if (roll < biome.treeDensity + 0.05) tiles[y][x] = "bush";
+    }
+  }
+
+  const mountain = plan.chunk?.mountainInfluence || 0;
+  if (mountain >= 0.35) paintChunkMountains(tiles, elevationGrid, plan, mountain);
+
+  const start = routeGatePoint(plan, 0, w, h);
+  const hasSecondGate = Boolean(plan.exits?.[1]);
+  const horizontal = hasSecondGate
+    ? Math.abs(routeGatePoint(plan, 1, w, h).x - start.x) >= Math.abs(routeGatePoint(plan, 1, w, h).y - start.y)
+    : w >= h;
+  const end = hasSecondGate
+    ? routeGatePoint(plan, 1, w, h)
+    : {
+        x: horizontal ? clamp(Math.floor(w * 0.76), 5, w - 5) : start.x,
+        y: horizontal ? start.y : clamp(Math.floor(h * 0.76), 5, h - 5),
+      };
+  const template = plan.chunk?.template || "elbow";
+  const mainPoints = orthogonalRoutePoints(start, end, template, w, h, rng);
+  stampRoadPolyline(tiles, elevationGrid, mainPoints, template === "junction" ? 3 : 2);
+
+  for (let i = 2; i < (plan.exits || []).length; i += 1) {
+    const branch = routeGatePoint(plan, i, w, h);
+    const anchor = mainPoints[Math.min(mainPoints.length - 1, Math.max(1, Math.floor(mainPoints.length * (0.35 + i * 0.12))))];
+    const elbow = horizontal ? { x: branch.x, y: anchor.y } : { x: anchor.x, y: branch.y };
+    stampRoadPolyline(tiles, elevationGrid, [anchor, elbow, branch], 2);
+  }
+
+  if (template === "dead_end") {
+    const purpose = plan.chunk?.purpose;
+    if (purpose === "campsite" || purpose === "overlook" || purpose === "secret") {
+      tiles[end.y][end.x] = "shrine";
+    }
+    if (purpose === "overlook") {
+      for (let x = Math.max(1, end.x - 3); x <= Math.min(w - 2, end.x + 3); x += 1) {
+        if (tiles[end.y]?.[x] !== "road") tiles[end.y][x] = "rock";
+      }
+    }
+  }
+
+  paintChunkWater(tiles, elevationGrid, plan, horizontal, rng);
+
+  // Lamps are sparse wayfinding accents at actual turns, not repeated set dressing.
+  for (let i = 1; i < mainPoints.length - 1; i += 2) {
+    const point = mainPoints[i];
+    const lx = clamp(point.x + 2, 1, w - 2);
+    const ly = clamp(point.y - 2, 1, h - 2);
+    if (tiles[ly][lx] === "grass" || tiles[ly][lx] === "flower") tiles[ly][lx] = "lamp";
+  }
+}
+
+function buildGreyboxInteriorLayout(
+  tiles: TileKind[][],
+  elevationGrid: number[][],
+  w: number,
+  h: number,
+  plan: MapPlan,
+  template: "cave_greybox" | "dungeon_greybox",
+  rng: () => number,
+): void {
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      tiles[y][x] = "cave_wall";
+      elevationGrid[y][x] = 0;
+    }
+  }
+
+  const rooms: Array<{ x: number; y: number; rx: number; ry: number }> = [];
+  if (template === "cave_greybox") {
+    const count = 5;
+    for (let i = 0; i < count; i += 1) {
+      rooms.push({
+        x: clamp(Math.round(5 + (w - 11) * (i / (count - 1)) + (rng() - 0.5) * 4), 5, w - 6),
+        y: clamp(Math.round(h * (i % 2 === 0 ? 0.34 : 0.66) + (rng() - 0.5) * 4), 5, h - 6),
+        rx: 4 + Math.floor(rng() * 3),
+        ry: 3 + Math.floor(rng() * 3),
+      });
+    }
+  } else {
+    const cols = 3;
+    const rows = 2;
+    for (let row = 0; row < rows; row += 1) {
+      for (let col = 0; col < cols; col += 1) {
+        rooms.push({
+          x: Math.floor((col + 0.5) * (w / cols)),
+          y: Math.floor((row + 0.5) * (h / rows)),
+          rx: Math.max(3, Math.floor(w / 10)),
+          ry: Math.max(3, Math.floor(h / 9)),
+        });
+      }
+    }
+  }
+
+  for (const room of rooms) {
+    for (let y = Math.max(1, room.y - room.ry); y <= Math.min(h - 2, room.y + room.ry); y += 1) {
+      for (let x = Math.max(1, room.x - room.rx); x <= Math.min(w - 2, room.x + room.rx); x += 1) {
+        const d = ((x - room.x) ** 2) / (room.rx * room.rx) + ((y - room.y) ** 2) / (room.ry * room.ry);
+        if (template === "dungeon_greybox" || d <= 1.08) tiles[y][x] = "cave_floor";
+      }
+    }
+  }
+
+  for (let i = 0; i < rooms.length - 1; i += 1) {
+    const a = rooms[i];
+    const b = rooms[i + 1];
+    const elbow = i % 2 === 0 ? { x: b.x, y: a.y } : { x: a.x, y: b.y };
+    for (const [from, to] of [[a, elbow], [elbow, b]]) {
+      const minX = Math.max(1, Math.min(from.x, to.x) - 1);
+      const maxX = Math.min(w - 2, Math.max(from.x, to.x) + 1);
+      const minY = Math.max(1, Math.min(from.y, to.y) - 1);
+      const maxY = Math.min(h - 2, Math.max(from.y, to.y) + 1);
+      for (let y = minY; y <= maxY; y += 1) {
+        for (let x = minX; x <= maxX; x += 1) {
+          if (from.x === to.x || from.y === to.y) tiles[y][x] = "cave_floor";
+        }
+      }
+    }
+  }
+
+  if (template === "dungeon_greybox") {
+    const lavaRoom = rooms[Math.min(4, rooms.length - 1)];
+    for (let y = lavaRoom.y - 2; y <= lavaRoom.y + 2; y += 1) {
+      for (let x = lavaRoom.x - 3; x <= lavaRoom.x + 3; x += 1) {
+        if (x > 1 && y > 1 && x < w - 2 && y < h - 2 && Math.abs(x - lavaRoom.x) + Math.abs(y - lavaRoom.y) <= 3) {
+          tiles[y][x] = "lava";
+        }
+      }
+    }
+    // A guaranteed two-tile bridge across the lava demonstration chamber.
+    for (let x = lavaRoom.x - 4; x <= lavaRoom.x + 4; x += 1) {
+      if (tiles[lavaRoom.y]?.[x] === "lava") tiles[lavaRoom.y][x] = "bridge";
+      if (tiles[lavaRoom.y + 1]?.[x] === "lava") tiles[lavaRoom.y + 1][x] = "bridge";
+    }
+  } else {
+    const wetRoom = rooms[Math.min(2, rooms.length - 1)];
+    for (let y = wetRoom.y - 1; y <= wetRoom.y + 1; y += 1) {
+      for (let x = wetRoom.x - 2; x <= wetRoom.x + 2; x += 1) {
+        if (tiles[y]?.[x] === "cave_floor" && x !== wetRoom.x) tiles[y][x] = "water";
+      }
+    }
+  }
+
+  for (const hazard of plan.hazards || []) {
+    const x = clamp(hazard.x, 1, w - 2);
+    const y = clamp(hazard.y, 1, h - 2);
+    if (hazard.kind === "lava") tiles[y][x] = "lava";
+    else if (hazard.kind === "spikes") tiles[y][x] = "trap_spikes";
+    else if (hazard.kind === "darts") tiles[y][x] = "trap_darts";
+    else tiles[y][x] = "collapse";
+  }
+}
+
+function buildLegacyRouteLayout(
   tiles: TileKind[][],
   elevationGrid: number[][],
   w: number,
@@ -951,8 +1473,12 @@ function connectPointToRouteSpine(
   let cx = bestX;
   let cy = bestY;
   const paintTile = (rx: number, ry: number) => {
-    for (let oy = 0; oy < brushRadius; oy += 1) {
-      for (let ox = 0; ox < brushRadius; ox += 1) {
+    // Connectors carry a 2x2 minimum. A connector ending on the map edge stamps
+    // inward so gate aprons never become isolated one-tile islands.
+    const upset = brushRadius === 1 && ry <= 1 ? 1 : 0;
+    const upx = brushRadius === 1 && rx <= 1 ? 1 : 0;
+    for (let oy = 0; oy < brushRadius + upset; oy += 1) {
+      for (let ox = 0; ox < brushRadius + upx; ox += 1) {
         const px = clamp(rx + ox, 0, w - 1);
         const py = clamp(ry + oy, 0, h - 1);
         elevationGrid[py][px] = 0;
@@ -994,6 +1520,7 @@ function carvePath(
   sy: number,
   tx: number,
   ty: number,
+  floorTile: TileKind = "road",
 ): void {
   const h = tiles.length;
   const w = tiles[0].length;
@@ -1012,6 +1539,11 @@ function carvePath(
       cur === "dock" ||
       cur === "floor" ||
       cur === "rug" ||
+      cur === "cave_floor" ||
+      cur === "trap_spikes" ||
+      cur === "trap_darts" ||
+      cur === "collapse" ||
+      cur === "lava" ||
       ELEVATION_PORTAL_TILES.has(cur)
     ) {
       return;
@@ -1023,7 +1555,7 @@ function carvePath(
       tiles[cy][cx] = "bridge";
       return;
     }
-    tiles[cy][cx] = "road";
+    tiles[cy][cx] = floorTile;
   };
 
   const total = w * h;
@@ -1083,9 +1615,12 @@ function carvePath(
         tile === "shelf" ||
         tile === "hearth" ||
         tile === "bed" ||
-        tile === "stool"
+        tile === "stool" ||
+        tile === "cave_wall"
       ) {
         stepCost = 500;
+      } else if (tile === "lava") {
+        stepCost = 5000;
       } else if (tile === "water" || tile === "cliff" || tile === "fence") {
         stepCost = 8;
       } else if (tile === "tree" || tile === "tree_small" || tile === "bush" || tile === "rubble" || tile === "lamp") {

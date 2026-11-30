@@ -173,6 +173,7 @@ export function planSettlementBuildings(opts: {
   existingBuildings: BuildingPlan[];
   spawn: { x: number; y: number };
   minBuildings?: number;
+  idPrefix?: string;
 }): { buildings: BuildingPlan[]; companionInteriors: Record<string, MapPlan> } {
   const minCount = opts.minBuildings ?? (opts.biomeTheme === "capital-city" ? 6 : 4);
   const maxY = opts.biome === "harbor" ? Math.max(8, opts.height - 6) : opts.height - 4;
@@ -237,7 +238,7 @@ export function planSettlementBuildings(opts: {
     if (overlapsAny(slot.x, slot.y, spec.w, spec.h)) continue;
 
     const index = buildings.length;
-    const subSlug = `${opts.atlasNodeId}-${preset.prefab}-${index}`;
+    const subSlug = `${opts.idPrefix || opts.atlasNodeId}-${preset.prefab}-${index}`;
     const bName = preset.names[(opts.seed + index) % preset.names.length];
     const style = buildingStyleForTheme(opts.biomeTheme, index);
     const doorX = slot.x + spec.doorOffsetX;

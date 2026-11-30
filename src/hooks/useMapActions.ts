@@ -7,6 +7,7 @@ import {
   resolveNarrativeEncounter,
 } from "../engine/encounters";
 import { applyDelta } from "../engine/state";
+import { applyHazardStep, hazardAt, hazardMessage, rollHazardCheck } from "../engine/hazards";
 import {
   createTacticalEncounter,
   detachTacticalView,
@@ -68,6 +69,27 @@ export function useMapActions({
         playerPos: { x: nx, y: ny },
         updatedAt: Date.now(),
       };
+      const plan = activeWorld?.mapPlans[activeSave.currentMapId];
+      if (plan?.hazards?.length) {
+        const targetMap = generateTileMapFromPlan(
+          plan,
+          activeSave.mapPatches[plan.id] || [],
+        );
+        const hazard = hazardAt(targetMap, nx, ny);
+        if (hazard && !activeSave.flags[`hazard:${hazard.id}:seen`]) {
+          const roll = rollHazardCheck(hazard, activeSave);
+          const resolved = applyHazardStep(next, hazard, !roll.success);
+          showToast(hazardMessage(roll), roll.success ? "info" : "warn");
+          setActiveSave(resolved);
+          if (moveSaveTimerRef.current) {
+            window.clearTimeout(moveSaveTimerRef.current);
+          }
+          moveSaveTimerRef.current = window.setTimeout(() => {
+            putSave(resolved).catch(() => {});
+          }, 220);
+          return;
+        }
+      }
       setActiveSave(next);
       if (moveSaveTimerRef.current) {
         window.clearTimeout(moveSaveTimerRef.current);
@@ -76,7 +98,7 @@ export function useMapActions({
         putSave(next).catch(() => {});
       }, 220);
     },
-    [activeSave, setActiveSave],
+    [activeSave, activeWorld, setActiveSave, showToast],
   );
 
   const handleWarpToMap = useCallback(

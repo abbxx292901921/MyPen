@@ -11,11 +11,11 @@ import {
   WORLD_BIOME_THEMES,
   getAnimatedSpriteRect,
   pickBeachRect,
-  pickBridgeWoodRect,
   pickFarmLandRect,
   pickFenceRect,
   pickThreeBySixRect,
 } from "../engine/cuteFantasyCatalog";
+import { drawGreyboxTile, isGreyboxTile } from "../engine/greyboxCatalog";
 import { getTintedSpriteCanvas, useKenneyAssets } from "../services/kenneyAssets";
 import type {
   CharacterPaperDoll,
@@ -350,6 +350,16 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
           const py = y * TILE_PX;
           const cellHash = ((x * 73856093) ^ (y * 19349663)) >>> 0;
 
+          if (isGreyboxTile(tile)) {
+            drawGreyboxTile(ctx, tile, px, py, TILE_PX, animPhaseRef.current, cellHash);
+            continue;
+          }
+          if (tile === "bridge" && (mapData.biome === "cave" || mapData.biome === "dungeon")) {
+            drawGreyboxTile(ctx, "lava", px, py, TILE_PX, animPhaseRef.current, cellHash);
+            drawBridgeDeck(ctx, mapData.tiles, x, y, px, py, TILE_PX, false);
+            continue;
+          }
+
           if (useCuteOutdoors && grassSrc) {
             // Base Cute Fantasy grass (replaced by water middle on deep water)
             const drawGrassBase = () => {
@@ -420,20 +430,7 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
               } else {
                 drawGrassBase();
               }
-              if (cute.bridgeWood) {
-                const bRect = pickBridgeWoodRect(mapData.tiles, x, y);
-                ctx.drawImage(
-                  cute.bridgeWood,
-                  bRect.x,
-                  bRect.y,
-                  bRect.w,
-                  bRect.h,
-                  px,
-                  py,
-                  TILE_PX,
-                  TILE_PX,
-                );
-              }
+              drawBridgeDeck(ctx, mapData.tiles, x, y, px, py, TILE_PX, tile === "dock");
             } else if (tile === "road" || tile === "path" || tile === "exit") {
               drawGrassBase();
               const isRoadLike = (dx: number, dy: number) => {
@@ -1322,6 +1319,57 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
     </div>
   );
 };
+
+function drawBridgeDeck(
+  ctx: CanvasRenderingContext2D,
+  tiles: TileKind[][],
+  x: number,
+  y: number,
+  px: number,
+  py: number,
+  size: number,
+  dock: boolean,
+): void {
+  const deckAt = (tx: number, ty: number) => {
+    const tile = tiles[ty]?.[tx];
+    return tile === "bridge" || tile === "dock";
+  };
+  const horizontal = deckAt(x - 1, y) || deckAt(x + 1, y);
+  const vertical = !horizontal && (deckAt(x, y - 1) || deckAt(x, y + 1));
+  ctx.fillStyle = dock ? "#705238" : "#795638";
+  ctx.fillRect(px, py + (horizontal ? 2 : 0), size, size - (horizontal ? 4 : 0));
+  if (vertical) ctx.fillRect(px + 2, py, size - 4, size);
+
+  ctx.strokeStyle = "rgba(48, 29, 16, 0.62)";
+  ctx.lineWidth = 1;
+  if (horizontal || !vertical) {
+    for (let plank = 5; plank < size; plank += 5) {
+      ctx.beginPath();
+      ctx.moveTo(px, py + plank + 0.5);
+      ctx.lineTo(px + size, py + plank + 0.5);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#3f2c1d";
+    ctx.fillRect(px, py + 1, size, 2);
+    ctx.fillRect(px, py + size - 3, size, 2);
+    ctx.fillStyle = "#a17a4e";
+    if (!deckAt(x - 1, y)) ctx.fillRect(px, py, 3, size);
+    if (!deckAt(x + 1, y)) ctx.fillRect(px + size - 3, py, 3, size);
+  } else {
+    for (let plank = 5; plank < size; plank += 5) {
+      ctx.beginPath();
+      ctx.moveTo(px + plank + 0.5, py);
+      ctx.lineTo(px + plank + 0.5, py + size);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#3f2c1d";
+    ctx.fillRect(px + 1, py, 2, size);
+    ctx.fillRect(px + size - 3, py, 2, size);
+    ctx.fillStyle = "#a17a4e";
+    if (!deckAt(x, y - 1)) ctx.fillRect(px, py, size, 3);
+    if (!deckAt(x, y + 1)) ctx.fillRect(px, py + size - 3, size, 3);
+  }
+}
 
 function drawTile(
   ctx: CanvasRenderingContext2D,

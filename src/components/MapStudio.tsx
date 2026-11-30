@@ -32,10 +32,12 @@ import {
 } from "../engine/tileMapGen";
 import { cleanText, slugify, validateImageUploadFile } from "../engine/security";
 import { bumpWorldVersion } from "../engine/state";
+import { expandWorldChunkContent } from "../engine/worldExpansion";
 import { GENERATOR_VERSION } from "../engine/config";
 import { getAsset, putAsset } from "../services/db";
 import { RegionalAtlasCanvas } from "./RegionalAtlasCanvas";
 import { TileMapCanvas } from "./TileMapCanvas";
+import { DeveloperChunkMap } from "./DeveloperChunkMap";
 import type {
   AtlasNode,
   AtlasNodeKind,
@@ -113,6 +115,7 @@ interface MapStudioProps {
   onAskAurora: (topic: string) => void;
   onTalkNpc: (npc: NpcToken) => void;
   onInspectPoi: (poi: PoiInteraction) => void;
+  onRebuildDemoTerrain?: () => void;
 }
 
 export const MapStudio: React.FC<MapStudioProps> = ({
@@ -134,8 +137,9 @@ export const MapStudio: React.FC<MapStudioProps> = ({
   onAskAurora,
   onTalkNpc,
   onInspectPoi,
+  onRebuildDemoTerrain,
 }) => {
-  const [subView, setSubView] = useState<"atlas" | "walk">("atlas");
+  const [subView, setSubView] = useState<"atlas" | "walk" | "chunks">("atlas");
   const [selectedNodeId, setSelectedNodeId] = useState<string>(
     state.currentNodeId || world.startingLocationId,
   );
@@ -146,6 +150,15 @@ export const MapStudio: React.FC<MapStudioProps> = ({
     terrain: "grass",
   });
   const [sandboxStatus, setSandboxStatus] = useState<string | null>(null);
+  const commitWorld = async (nextWorld: WorldDefinition) => {
+    const planned = expandWorldChunkContent(nextWorld);
+    await onUpdateWorld(
+      bumpWorldVersion({
+        ...planned,
+        chunkAtlas: planned.chunkAtlas,
+      }),
+    );
+  };
   const [bgImageUrl, setBgImageUrl] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const bgUploadRef = useRef<HTMLInputElement | null>(null);
@@ -313,13 +326,11 @@ export const MapStudio: React.FC<MapStudioProps> = ({
         nextGrid.roads[gy][gx] = false;
         nextGrid.landmarks = nextGrid.landmarks.filter((l) => l.x !== gx || l.y !== gy);
       }
-      void onUpdateWorld(
-        bumpWorldVersion({
+      void commitWorld({
           ...world,
           mapMode: "custom",
           continentGrid: nextGrid,
-        }),
-      );
+        });
       return;
     }
 
@@ -328,13 +339,11 @@ export const MapStudio: React.FC<MapStudioProps> = ({
       if (!sandboxTool.erase && nextGrid.terrain[gy][gx] === "water") {
         nextGrid.terrain[gy][gx] = "dirt";
       }
-      void onUpdateWorld(
-        bumpWorldVersion({
+      void commitWorld({
           ...world,
           mapMode: "custom",
           continentGrid: nextGrid,
-        }),
-      );
+        });
       return;
     }
 
@@ -351,13 +360,11 @@ export const MapStudio: React.FC<MapStudioProps> = ({
           variant: (gx + gy) % 6,
         });
       }
-      void onUpdateWorld(
-        bumpWorldVersion({
+      void commitWorld({
           ...world,
           mapMode: "custom",
           continentGrid: nextGrid,
-        }),
-      );
+        });
       return;
     }
 
@@ -558,6 +565,13 @@ export const MapStudio: React.FC<MapStudioProps> = ({
     }
   };
 
+  const openPlan = async (mapId: string) => {
+    const plan = world.mapPlans[mapId];
+    if (!plan) return;
+    await onWarpToMap(plan.id, plan.spawn.x, plan.spawn.y, plan.name, plan.atlasNodeId || undefined);
+    setSubView("walk");
+  };
+
   const isOnRouteOrPocket =
     Boolean(state.journey) ||
     activeTileMap?.kind === "route" ||
@@ -596,6 +610,19 @@ export const MapStudio: React.FC<MapStudioProps> = ({
           >
             <Footprints className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Walkable Map</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubView("chunks")}
+            aria-pressed={subView === "chunks"}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
+              subView === "chunks"
+                ? "bg-[var(--panel-2)] text-[var(--brass)]"
+                : "text-[var(--ink-dim)] hover:text-[var(--ink)]"
+            }`}
+          >
+            <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Chunk Map</span>
           </button>
         </div>
 
@@ -1016,8 +1043,15 @@ export const MapStudio: React.FC<MapStudioProps> = ({
         </div>
       )}
 
-      {/* Main Content: Regional Atlas OR Walkable Tile Map */}
-      {subView === "atlas" ? (
+      {/* Main Content: Developer Chunk Map, Regional Atlas OR Walkable Tile Map */}
+      {subView === "chunks" ? (
+        <DeveloperChunkMap
+          world={world}
+          currentMapId={state.currentMapId}
+          onOpenPlan={(mapId) => void openPlan(mapId)}
+          onRebuildTerrain={world.id === "the-hollow-hour" ? onRebuildDemoTerrain : undefined}
+        />
+      ) : subView === "atlas" ? (
         <div className="flex flex-col gap-4">
           <RegionalAtlasCanvas
             world={world}

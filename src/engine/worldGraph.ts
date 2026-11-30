@@ -53,6 +53,9 @@ export function buildWorldChunkGraphAndRegionBiomeGrid(
   for (const node of world.atlasNodes) {
     const extId = node.mapId || `${node.id}-ext`;
     const extPlan = world.mapPlans[extId];
+    const districtMapIds = Object.values(world.mapPlans)
+      .filter((m) => m.id !== extId && m.atlasNodeId === node.id && m.kind === "settlement")
+      .map((m) => m.id);
     const subFloorMapIds = Object.values(world.mapPlans)
       .filter(
         (m) =>
@@ -66,6 +69,9 @@ export function buildWorldChunkGraphAndRegionBiomeGrid(
       extPlan?.biomeTheme || themeForBiome(extPlan?.biome || "harbor");
 
     mapToChunkId.set(extId, node.id);
+    for (const districtId of districtMapIds) {
+      mapToChunkId.set(districtId, node.id);
+    }
     for (const subId of subFloorMapIds) {
       mapToChunkId.set(subId, node.id);
     }
@@ -76,11 +82,20 @@ export function buildWorldChunkGraphAndRegionBiomeGrid(
       name: node.name,
       biomeTheme,
       mapPlanId: extId,
+      districtMapIds,
       subFloorMapIds,
       gates: [],
       atlasX: node.x,
       atlasY: node.y,
     };
+  }
+
+  // Extra generated route chunks (dead-end spurs and their backlinks) are part of
+  // the playable graph even though they do not appear in `world.routes`.
+  for (const plan of Object.values(world.mapPlans)) {
+    if (plan.kind !== "route" || !plan.chunk) continue;
+    if (mapToChunkId.has(plan.id)) continue;
+    mapToChunkId.set(plan.id, plan.chunk.id);
   }
 
   for (const route of world.routes) {
@@ -128,11 +143,69 @@ export function buildWorldChunkGraphAndRegionBiomeGrid(
     }
   }
 
+  // Include planned spurs/dead-end route chunks in the derived chunk graph.
+  const mainRouteChunkIds = new Set(Object.keys(routes));
+  for (const plan of Object.values(world.mapPlans)) {
+    if (plan.kind !== "route" || !plan.chunk || mainRouteChunkIds.has(plan.id)) continue;
+    gates: {
+      const gates: IOGate[] = (plan.exits || []).map((ex) => {
+        const targetChunkId =
+          mapToChunkId.get(ex.targetMapId) ||
+          (ex.targetMapId === world.mapPlans[plan.chunk!.parentChunkId || ""]?.id
+            ? plan.chunk!.parentChunkId
+            : undefined) ||
+          ex.targetMapId;
+        return {
+          side: exitSideToGateSide(ex.side),
+          x: ex.x,
+          y: ex.y,
+          targetChunkId,
+          targetSpawnX: ex.targetSpawnX,
+          targetSpawnY: ex.targetSpawnY,
+          status: ex.gateStatus || "open",
+          blockReason: ex.blockReason,
+        };
+      });
+      routes[plan.id] = {
+        id: plan.chunk.id,
+        routeId: plan.chunk.parentChunkId || plan.id,
+        name: plan.name,
+        biome: plan.biome,
+        biomeTheme: plan.biomeTheme || themeForBiome(plan.biome),
+        mapPlanId: plan.id,
+        orderIndex: 999,
+        fromChunkId: gates[0]?.targetChunkId || plan.chunk.parentChunkId || plan.id,
+        toChunkId: gates[gates.length - 1]?.targetChunkId || plan.chunk.parentChunkId || plan.id,
+        width: plan.width,
+        height: plan.height,
+        gates,
+      };
+    }
+  }
+
   // Populate POI gates pointing only into adjacent RouteChunks or vertical sub-floors
   for (const node of world.atlasNodes) {
     const poi = pois[node.id];
     const extPlan = world.mapPlans[poi.mapPlanId];
     if (!extPlan) continue;
+    const districtPlans = (poi.districtMapIds || [])
+      .map((id) => world.mapPlans[id])
+      .filter((plan): plan is MapPlan => Boolean(plan));
+    for (const districtPlan of districtPlans) {
+      for (const ex of districtPlan.exits || []) {
+        const targetChunkId = mapToChunkId.get(ex.targetMapId) || ex.targetMapId;
+        poi.gates.push({
+          side: exitSideToGateSide(ex.side),
+          x: ex.x,
+          y: ex.y,
+          targetChunkId,
+          targetSpawnX: ex.targetSpawnX,
+          targetSpawnY: ex.targetSpawnY,
+          status: ex.gateStatus || "open",
+          blockReason: ex.blockReason,
+        });
+      }
+    }
     for (const ex of extPlan.exits || []) {
       const targetChunkId = mapToChunkId.get(ex.targetMapId) || ex.targetMapId;
       poi.gates.push({
@@ -262,7 +335,7 @@ export function verifyWorldChunkGraph(
 
   for (const poi of Object.values(graph.pois)) {
     for (const gate of poi.gates) {
-      if (gate.side !== "vertical" && graph.pois[gate.targetChunkId]) {
+      if (gate.side !== "vertical" && gate.targetChunkId !== poi.id && graph.pois[gate.targetChunkId]) {
         issues.push(
           `POI '${poi.id}' links horizontally directly to POI '${gate.targetChunkId}' without intermediate RouteChunk.`,
         );

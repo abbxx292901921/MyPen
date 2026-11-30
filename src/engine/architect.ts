@@ -12,6 +12,7 @@ import type { PromptMessage } from "./prompt";
 import { hashString, verifyMapReachability, generateTileMapFromPlan } from "./tileMapGen";
 import { cleanText, slugify } from "./security";
 import { buildWorldChunkGraphAndRegionBiomeGrid, verifyWorldChunkGraph } from "./worldGraph";
+import { expandWorldChunkContent } from "./worldExpansion";
 import type {
   AppSettings,
   ArchitectDraft,
@@ -385,6 +386,10 @@ export function canonizeArchitectDraft(draft: ArchitectDraft): {
     geographySpec: completed.geographySpec || undefined,
     continentGrid,
   };
+
+  const expandedWorld = expandWorldChunkContent(world);
+  world.mapPlans = expandedWorld.mapPlans;
+  world.chunkAtlas = expandedWorld.chunkAtlas;
 
   const { chunkGraph, regionBiomeGrid } = buildWorldChunkGraphAndRegionBiomeGrid(world);
   world.chunkGraph = chunkGraph;
