@@ -144,6 +144,7 @@ export const MapStudio: React.FC<MapStudioProps> = ({
     state.currentNodeId || world.startingLocationId,
   );
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
+  const [previewMapId, setPreviewMapId] = useState<string | null>(null);
   const [sandboxMode, setSandboxMode] = useState(false);
   const [sandboxTool, setSandboxTool] = useState<SandboxTool>({
     kind: "terrain",
@@ -198,6 +199,10 @@ export const MapStudio: React.FC<MapStudioProps> = ({
 
   // Resolve active TileMapData (either from world.mapPlans or deterministic pocket map)
   const activeTileMap: TileMapData | null = useMemo(() => {
+    if (previewMapId) {
+      const previewPlan = world.mapPlans[previewMapId];
+      return previewPlan ? generateTileMapFromPlan(previewPlan, []) : null;
+    }
     if (state.currentMapId.startsWith("pocket:") && state.journey) {
       const route = world.routes.find((r) => r.id === state.journey?.routeId);
       if (route) {
@@ -220,14 +225,14 @@ export const MapStudio: React.FC<MapStudioProps> = ({
       Object.values(world.mapPlans)[0];
     if (!plan) return null;
     return generateTileMapFromPlan(plan, state.mapPatches[plan.id] || []);
-  }, [world, state.currentMapId, state.journey, state.mapPatches]);
+  }, [world, state.currentMapId, state.journey, state.mapPatches, previewMapId]);
 
   const safePlayerPos = useMemo(
     () =>
       activeTileMap
-        ? findNearestWalkableTile(activeTileMap, state.playerPos)
+        ? findNearestWalkableTile(activeTileMap, previewMapId ? activeTileMap.spawn : state.playerPos)
         : state.playerPos,
-    [activeTileMap, state.playerPos],
+    [activeTileMap, state.playerPos, previewMapId],
   );
 
   const visibleNodes = useMemo(() => {
@@ -565,10 +570,18 @@ export const MapStudio: React.FC<MapStudioProps> = ({
     }
   };
 
-  const openPlan = async (mapId: string) => {
-    const plan = world.mapPlans[mapId];
+  const openPlan = (mapId: string) => {
+    if (!world.mapPlans[mapId]) return;
+    setPreviewMapId(mapId);
+    setSubView("walk");
+  };
+
+  const travelToPreview = async () => {
+    if (!previewMapId) return;
+    const plan = world.mapPlans[previewMapId];
     if (!plan) return;
     await onWarpToMap(plan.id, plan.spawn.x, plan.spawn.y, plan.name, plan.atlasNodeId || undefined);
+    setPreviewMapId(null);
     setSubView("walk");
   };
 
@@ -600,7 +613,10 @@ export const MapStudio: React.FC<MapStudioProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setSubView("walk")}
+            onClick={() => {
+              setPreviewMapId(null);
+              setSubView("walk");
+            }}
             aria-pressed={subView === "walk"}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
               subView === "walk"
@@ -1169,6 +1185,29 @@ export const MapStudio: React.FC<MapStudioProps> = ({
       ) : (
         activeTileMap && (
           <div className="flex flex-col gap-3">
+            {previewMapId && (
+              <div className="rounded-lg border border-[var(--brass)] bg-[var(--panel)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[var(--ink-dim)]">
+                  Read-only chunk preview — your party has not moved.
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void travelToPreview()}
+                    className="px-2.5 py-1 rounded-md bg-[var(--brass)] text-[#1a1208] text-xs font-semibold"
+                  >
+                    Travel here
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMapId(null)}
+                    className="px-2.5 py-1 rounded-md border border-[var(--line)] text-xs text-[var(--ink-dim)]"
+                  >
+                    Exit preview
+                  </button>
+                </div>
+              </div>
+            )}
             <TileMapCanvas
               mapData={activeTileMap}
               playerPos={safePlayerPos}
@@ -1179,8 +1218,8 @@ export const MapStudio: React.FC<MapStudioProps> = ({
               reduceMotion={reduceMotion}
               worldLore={world.lore}
               directorOverlay={directorOverlay}
-              onMove={onMovePlayer}
-              onTriggerWarp={(w) => void handleWarp(w)}
+              onMove={previewMapId ? () => {} : onMovePlayer}
+              onTriggerWarp={previewMapId ? () => {} : (w) => void handleWarp(w)}
               onInteractPoi={onInspectPoi}
               onTalkNpc={onTalkNpc}
             />

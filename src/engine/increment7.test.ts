@@ -5,6 +5,8 @@ import { createHollowHourWorld } from "./demoWorld";
 import { generateTileMapFromPlan, verifyMapReachability } from "./tileMapGen";
 import { RPG_MANIFEST } from "./kenneyCatalog";
 import { validateWorldImport } from "./security";
+import { applyHazardStep, rollHazardCheck } from "./hazards";
+import { createInitialProgress } from "./state";
 import type { MapPlan, TileKind } from "./types";
 
 const PATH_LIKE = new Set<TileKind>(["road", "path", "bridge"]);
@@ -298,6 +300,32 @@ test("Roof tile coordinates use the patterned sheet rows and remain in-bounds", 
   }
   const uniqueRows = new Set(roofCoords.map(([, row]) => row));
   assert.equal(uniqueRows.size >= 3, true, "Roof assembly should occupy a 3-row autotile set");
+});
+
+test("Hazards can injure repeatedly and health clamps at zero without a death loop", () => {
+  const world = createHollowHourWorld();
+  const save = createInitialProgress(world);
+  const hazard = {
+    id: "test-spikes",
+    kind: "spikes" as const,
+    x: 2,
+    y: 2,
+    dc: 30,
+    damage: 4,
+    attr: "dex" as const,
+    description: "Test spikes",
+  };
+  const first = applyHazardStep(save, hazard, true);
+  const second = applyHazardStep(first, hazard, true);
+  const third = applyHazardStep(second, hazard, true);
+  assert.equal(first.health.current, 6);
+  assert.equal(second.health.current, 2);
+  assert.equal(third.health.current, 0);
+  const fourth = applyHazardStep(third, hazard, true);
+  assert.equal(fourth.health.current, 0, "Health must never become negative");
+  const rollA = rollHazardCheck(hazard, save);
+  const rollB = rollHazardCheck(hazard, save);
+  assert.deepEqual(rollA, rollB, "Hazard checks remain deterministic for replays");
 });
 
 test("World import preserves chunk metadata and hazard plans", () => {
