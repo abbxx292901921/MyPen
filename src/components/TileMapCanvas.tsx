@@ -15,7 +15,7 @@ import {
   pickFenceRect,
   pickThreeBySixRect,
 } from "../engine/cuteFantasyCatalog";
-import { drawGreyboxTile, isGreyboxTile } from "../engine/greyboxCatalog";
+import { drawCaveWaterTile, drawGreyboxTile, isGreyboxTile } from "../engine/greyboxCatalog";
 import { drawProceduralRoofTile } from "../engine/roofCatalog";
 import { getTintedSpriteCanvas, useKenneyAssets } from "../services/kenneyAssets";
 import type {
@@ -348,12 +348,25 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
           const py = y * TILE_PX;
           const cellHash = ((x * 73856093) ^ (y * 19349663)) >>> 0;
 
+          if ((mapData.biome === "cave" || mapData.biome === "dungeon") && tile === "water") {
+            drawCaveWaterTile(ctx, mapData.tiles, x, y, px, py, TILE_PX, animPhaseRef.current, cellHash);
+            continue;
+          }
           if (isGreyboxTile(tile)) {
             drawGreyboxTile(ctx, tile, px, py, TILE_PX, animPhaseRef.current, cellHash);
             continue;
           }
           if (tile === "bridge" && (mapData.biome === "cave" || mapData.biome === "dungeon")) {
-            drawGreyboxTile(ctx, "lava", px, py, TILE_PX, animPhaseRef.current, cellHash);
+            const nearLava =
+              mapData.tiles[y - 1]?.[x] === "lava" ||
+              mapData.tiles[y + 1]?.[x] === "lava" ||
+              mapData.tiles[y]?.[x - 1] === "lava" ||
+              mapData.tiles[y]?.[x + 1] === "lava";
+            if (nearLava) {
+              drawGreyboxTile(ctx, "lava", px, py, TILE_PX, animPhaseRef.current, cellHash);
+            } else {
+              drawCaveWaterTile(ctx, mapData.tiles, x, y, px, py, TILE_PX, animPhaseRef.current, cellHash);
+            }
             drawBridgeDeck(ctx, mapData.tiles, x, y, px, py, TILE_PX, false);
             continue;
           }
@@ -436,9 +449,7 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
                   nb === "road" ||
                   nb === "path" ||
                   nb === "exit" ||
-                  nb === "door" ||
-                  nb === "bridge" ||
-                  nb === "dock"
+                  nb === "door"
                 );
               };
               const res = pickThreeBySixRect(isRoadLike);
@@ -1060,6 +1071,25 @@ export const TileMapCanvas: React.FC<TileMapCanvasProps> = ({
       }
 
       ctx.restore();
+
+      if (mapData.biome === "cave" || mapData.biome === "dungeon") {
+        const playerScreenX = pos.x * TILE_PX + TILE_PX / 2 - camX;
+        const playerScreenY = pos.y * TILE_PX + TILE_PX / 2 - camY;
+        const radius = TILE_PX * (mapData.biome === "dungeon" ? 6 : 7);
+        const vignette = ctx.createRadialGradient(
+          playerScreenX,
+          playerScreenY,
+          TILE_PX * 1.8,
+          playerScreenX,
+          playerScreenY,
+          radius,
+        );
+        vignette.addColorStop(0, "rgba(3, 6, 10, 0)");
+        vignette.addColorStop(0.58, "rgba(3, 6, 10, 0.10)");
+        vignette.addColorStop(1, "rgba(2, 4, 8, 0.82)");
+        ctx.fillStyle = vignette;
+        ctx.fillRect(0, 0, viewW, viewH);
+      }
 
       if (!reduceMotion) {
         rafId = requestAnimationFrame(drawFrame);

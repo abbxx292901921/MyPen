@@ -13,6 +13,43 @@ export function isGreyboxTile(tile: TileKind): boolean {
   return GREYBOX_TILES.has(tile);
 }
 
+export function drawCaveWaterTile(
+  ctx: CanvasRenderingContext2D,
+  tiles: TileKind[][],
+  x: number,
+  y: number,
+  px: number,
+  py: number,
+  size: number,
+  phase: number,
+  hash: number,
+): void {
+  const unit = size / 16;
+  const liquidAt = (tx: number, ty: number) => {
+    const tile = tiles[ty]?.[tx];
+    return tile === "water" || tile === "bridge" || tile === "dock";
+  };
+  ctx.fillStyle = phase === 0 ? "#163f4b" : "#184652";
+  ctx.fillRect(px, py, size, size);
+  ctx.fillStyle = "rgba(92, 171, 174, 0.22)";
+  const drift = (hash + phase * 3) % 9;
+  ctx.fillRect(px + (2 + drift) * unit, py + 6 * unit, 7 * unit, unit);
+  if (hash % 3 === 0) ctx.fillRect(px + 5 * unit, py + 12 * unit, 8 * unit, unit);
+
+  const bank = (dx: number, dy: number, rx: number, ry: number, rw: number, rh: number) => {
+    if (liquidAt(x + dx, y + dy)) return;
+    ctx.fillStyle = (hash & 1) === 0 ? "#292e34" : "#31363c";
+    ctx.fillRect(px + rx, py + ry, rw, rh);
+    ctx.fillStyle = "rgba(105, 121, 125, 0.32)";
+    if (dx !== 0) ctx.fillRect(px + (dx < 0 ? 0 : size - unit), py, unit, size);
+    if (dy !== 0) ctx.fillRect(px, py + (dy < 0 ? 0 : size - unit), size, unit);
+  };
+  bank(-1, 0, 0, 0, Math.max(2, 2 * unit), size);
+  bank(1, 0, size - Math.max(2, 2 * unit), 0, Math.max(2, 2 * unit), size);
+  bank(0, -1, 0, 0, size, Math.max(2, 2 * unit));
+  bank(0, 1, 0, size - Math.max(2, 2 * unit), size, Math.max(2, 2 * unit));
+}
+
 // Deliberately isolated procedural artwork. Replacing these functions with a
 // sprite catalog later does not affect cave generation or hazard behavior.
 export function drawGreyboxTile(

@@ -752,8 +752,7 @@ export function pickRpgTileDrawSpec(
         ? tiles[ty][tx] === "road" ||
           tiles[ty][tx] === "path" ||
           tiles[ty][tx] === "exit" ||
-          tiles[ty][tx] === "door" ||
-          tiles[ty][tx] === "bridge"
+          tiles[ty][tx] === "door"
         : true;
     const n = same(x, y - 1);
     const s = same(x, y + 1);

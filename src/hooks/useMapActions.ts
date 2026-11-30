@@ -76,7 +76,7 @@ export function useMapActions({
           activeSave.mapPatches[plan.id] || [],
         );
         const hazard = hazardAt(targetMap, nx, ny);
-        if (hazard && !activeSave.flags[`hazard:${hazard.id}:seen`]) {
+        if (hazard) {
           const roll = rollHazardCheck(hazard, activeSave);
           const resolved = applyHazardStep(next, hazard, !roll.success);
           showToast(hazardMessage(roll), roll.success ? "info" : "warn");
