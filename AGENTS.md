@@ -1,5 +1,9 @@
 # MyPen Agent Instructions
 
+## Active implementation handoff
+
+- For the geography-first world-generation replacement, read [`docs/geography-pipeline-roadmap.md`](docs/geography-pipeline-roadmap.md) before editing. It contains the current repository state, canonical architecture, ordered implementation steps, verification gates, and a fresh-session handoff prompt. Keep its completion log updated after verified checkpoints.
+
 ## Build workflow
 
 - **Application building, feature implementation, UI generation, and code-generation work is authorized in OpenCode.** Preserve the existing architecture, data model, assets, and behavior unless the user explicitly requests a change.
